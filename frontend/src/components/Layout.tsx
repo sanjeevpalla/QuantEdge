@@ -3,6 +3,7 @@ import { useAuth } from "../lib/auth";
 
 const NAV = [
   { to: "/", label: "Control Center", end: true },
+  { to: "/chart", label: "Live Chart" },
   { to: "/health", label: "System Health" },
   { to: "/settings", label: "Settings" },
   { to: "/audit", label: "Audit Log" },
@@ -23,7 +24,7 @@ export function Layout() {
         {NAV.map((n) => (
           <NavLink key={n.to} to={n.to} end={n.end}>{n.label}</NavLink>
         ))}
-        <p className="nav-note">Chart, strategies, signals, positions and backtests arrive in Phases 2–6.</p>
+        <p className="nav-note">Strategies, signals, positions and backtests arrive in Phases 3–6.</p>
       </nav>
       <main className="content"><Outlet /></main>
     </div>

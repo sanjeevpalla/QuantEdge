@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends
@@ -59,6 +60,8 @@ def system_health(db: Session = Depends(get_db), redis: Redis = Depends(get_redi
               "status": "ok" if snap == today_ist else ("missing" if snap is None else "stale")}
 
     last_candle = db.scalar(select(func.max(Candle.ts)))
+    raw_feed = redis.get("feed:status")
+    feed = json.loads(raw_feed) if raw_feed else {"state": "NOT_RUNNING"}
     errors = db.scalars(select(SystemEvent).where(SystemEvent.severity.in_(["WARN", "ERROR"]))
                         .order_by(SystemEvent.ts.desc()).limit(20)).all()
     return {
@@ -68,7 +71,8 @@ def system_health(db: Session = Depends(get_db), redis: Redis = Depends(get_redi
         "worker": worker,
         "fyers": fyers_status(db).model_dump(),
         "symbol_master": master,
-        "market_feed": {"status": "not_started", "last_candle": last_candle.isoformat() if last_candle else None},
+        "market_feed": {"status": feed["state"].lower(), "last_tick": feed.get("last_tick_at"),
+                        "last_candle": last_candle.isoformat() if last_candle else None},
         "recent_issues": [{"ts": e.ts.isoformat(), "type": e.event_type, "severity": e.severity, "message": e.message}
                           for e in errors],
     }

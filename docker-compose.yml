@@ -61,6 +61,12 @@ services:
     command: ["celery", "-A", "app.worker.celery_app:celery", "beat", "--loglevel=INFO",
               "--schedule=/tmp/celerybeat-schedule"]
 
+  marketfeed:
+    <<: *backend
+    # Live FYERS index feed -> 5m candles. Connects 09:00-15:40 IST on weekdays once FYERS is connected.
+    command: ["python", "-m", "app.feed.service"]
+    stop_grace_period: 20s
+
   frontend:
     build: ./frontend
     restart: unless-stopped

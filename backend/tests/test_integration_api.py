@@ -116,6 +116,72 @@ def test_logout_ends_session(client):
     assert client.get("/api/v1/auth/me").status_code == 401
 
 
+def _seed_nifty_candles(sessions: int = 65):
+    from datetime import date, datetime, timedelta
+    from decimal import Decimal
+
+    from sqlalchemy.dialects.postgresql import insert
+
+    from app.core.clock import IST
+    from app.db.models import Candle, DataCoverage, Instrument
+    from app.db.session import session_scope
+
+    with session_scope() as db:
+        inst = Instrument(contract_key="NSE:NIFTY:INDEX", exchange="NSE", underlying="NIFTY", instrument_type="INDEX")
+        db.add(inst)
+        db.flush()
+        d, days = date(2026, 12, 18), []
+        while len(days) < sessions:
+            if d.weekday() < 5:
+                days.append(d)
+            d -= timedelta(days=1)
+        rows, cov = [], []
+        for i, day in enumerate(sorted(days)):
+            base = 24000 + (i % 7) * 40
+            start = datetime(day.year, day.month, day.day, 9, 15, tzinfo=IST)
+            for n in range(75):
+                o = Decimal(base + n)
+                rows.append({"instrument_id": inst.id, "timeframe": "5m", "ts": start + timedelta(minutes=5 * n),
+                             "source": "FYERS", "trading_date": day, "open": o, "high": o + 3, "low": o - 2,
+                             "close": o + 1, "volume": 0, "is_final": True})
+            cov.append({"provider": "FYERS", "instrument_id": inst.id, "timeframe": "5m", "trading_date": day,
+                        "status": "COMPLETE", "candle_count": 75, "expected_candle_count": 75,
+                        "fetched_at": start})
+        db.execute(insert(Candle).values(rows))
+        db.execute(insert(DataCoverage).values(cov))
+    return sorted(days)
+
+
+def test_market_context_candles_and_coverage(client):
+    days = _seed_nifty_candles()
+    _login(client)
+    nxt = "2026-12-21"  # Monday after the last seeded session
+    ctx = client.get("/api/v1/market/context", params={"underlying": "NIFTY", "date": nxt}).json()
+    assert ctx["previous_day"]["date"] == days[-1].isoformat()
+    assert ctx["cpr"]["class"] in {"NARROW", "AVERAGE", "WIDE"} and ctx["cpr"]["history_days"] == 60
+    assert {"daily", "weekly", "monthly"} <= set(ctx["pivots"])
+    assert ctx["data_quality"] == []
+
+    c = client.get("/api/v1/market/candles", params={"underlying": "NIFTY", "date": days[-1].isoformat(),
+                                                    "days": 2}).json()
+    assert len(c["candles"]) == 150 and set(c["sources"].values()) == {"FYERS"}
+
+    cov = client.get("/api/v1/market/coverage", params={"underlying": "NIFTY", "days": 10}).json()
+    assert cov["days"] and all(d["history_status"] == "COMPLETE" for d in cov["days"])
+
+    from datetime import date
+
+    from app.context.service import compute_context, store_context
+    from app.db.session import session_scope
+
+    with session_scope() as db:
+        store_context(db, compute_context(db, "NIFTY", date(2026, 12, 21)))
+        store_context(db, compute_context(db, "NIFTY", date(2026, 12, 21)))  # idempotent upsert
+    ov = client.get("/api/v1/market/overview").json()
+    assert ov["feed"]["state"] == "NOT_RUNNING" and ov["indices"]["BANKNIFTY"]["context_ready"] is False
+
+
+# Runs last: it locks the test account.
 def test_lockout_after_repeated_failures(client):
     for _ in range(5):
         client.post("/api/v1/auth/login", json={"username": "owner", "password": "wrong-password-x"})

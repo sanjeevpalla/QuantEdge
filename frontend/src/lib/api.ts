@@ -48,7 +48,7 @@ export interface SystemHealth {
   worker: { status: string; last_heartbeat: string | null };
   fyers: FyersStatus;
   symbol_master: { status: string; last_snapshot: string | null };
-  market_feed: { status: string; last_candle: string | null };
+  market_feed: { status: string; last_tick: string | null; last_candle: string | null };
   recent_issues: { ts: string; type: string; severity: string; message: string }[];
 }
 

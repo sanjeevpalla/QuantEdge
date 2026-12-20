@@ -21,7 +21,7 @@ export function Health() {
               <tr><td>Worker and scheduler</td><td><Status value={data.worker.status} /></td><td>Last heartbeat {when(data.worker.last_heartbeat)}</td></tr>
               <tr><td>FYERS login</td><td><Status value={data.fyers.authenticated} /></td><td>{data.fyers.authenticated ? `Valid until ${when(data.fyers.expires_at)}` : data.fyers.configured ? "Not connected today" : "App ID / secret missing in .env"}</td></tr>
               <tr><td>Symbol master</td><td><Status value={data.symbol_master.status} /></td><td>Last snapshot {data.symbol_master.last_snapshot ?? "—"}</td></tr>
-              <tr><td>Market feed</td><td><Status value={data.market_feed.status} /></td><td>Last candle {when(data.market_feed.last_candle)} (live feed arrives in Phase 2)</td></tr>
+              <tr><td>Market feed</td><td><Status value={data.market_feed.status} /></td><td>Last tick {when(data.market_feed.last_tick)} · last stored candle {when(data.market_feed.last_candle)}</td></tr>
             </tbody>
           </table>
           <h2>Recent warnings and errors</h2>

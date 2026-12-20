@@ -41,6 +41,7 @@ export function Settings() {
           <CapitalCard data={settings.data} onSaved={settings.setData} />
           <AlertsCard data={settings.data} onSaved={settings.setData} />
           <FixedCard />
+          <ContextCard data={settings.data} onSaved={settings.setData} />
         </div>
       )}
       <FyersCard status={fyers.data} error={fyers.error} />
@@ -184,6 +185,57 @@ function FyersCard({ status, error }: { status: FyersStatus | null; error: strin
           <button disabled={!status.configured || busy} onClick={() => void connect()}>{status.authenticated ? "Reconnect FYERS" : "Connect FYERS"}</button>
         </>
       )}
+    </section>
+  );
+}
+
+const CONTEXT_FIELDS: [string, string, number][] = [
+  ["cpr_class_lookback_days", "CPR width lookback (sessions)", 1],
+  ["cpr_narrow_below_percentile", "Narrow CPR below percentile", 1],
+  ["cpr_wide_above_percentile", "Wide CPR above percentile", 1],
+  ["cpr_very_wide_above_percentile", "Very wide CPR above percentile", 1],
+  ["virgin_max_wick_entries", "Virgin CPR: max wick entries", 1],
+  ["virgin_max_age_days", "Virgin CPR: max age (sessions)", 1],
+  ["gap_min_size_pct", "Gap: minimum size %", 0.05],
+  ["gap_big_size_pct", "Gap: big gap %", 0.05],
+  ["gap_max_days_open", "Gap: max days open", 1],
+  ["swing_daily_bars", "Swing bars each side (daily)", 1],
+  ["swing_intraday_bars", "Swing bars each side (5m)", 1],
+  ["near_level_tolerance_pct", "\"Near a level\" tolerance %", 0.01],
+  ["candle_finalization_grace_seconds", "Candle finalisation grace (s)", 1],
+  ["feed_stale_seconds", "Feed stale after (s)", 1],
+];
+
+function ContextCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: SettingsOut) => void }) {
+  const current = data.config.context as Num;
+  const [form, setForm] = useState<Num>(current);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => setForm(current), [current]);
+  const diff = CONTEXT_FIELDS.filter(([k]) => form[k] !== current[k]);
+
+  async function save() {
+    const lines = diff.map(([k, label]) => `${label}: ${current[k]} → ${form[k]}`);
+    if (!window.confirm(`These are approved strategy-rule parameters (rulebook §2). Change them?\n\n${lines.join("\n")}`)) return;
+    try {
+      const values = Object.fromEntries(diff.map(([k]) => [k, form[k]]));
+      onSaved(await api<SettingsOut>("/settings/context", { method: "PUT", body: { values, confirm: true } }));
+      setError(null);
+    } catch (e) { setError(errorText(e)); }
+  }
+
+  return (
+    <section className="card wide">
+      <h2>Market context parameters</h2>
+      <p className="muted small">Approved 2026-12-20 (strategy rulebook §2). Pivot and CPR formulas are fixed (floor pivots). Changes are versioned and audited.</p>
+      <div className="form-grid">
+        {CONTEXT_FIELDS.map(([k, label, step]) => (
+          <label key={k}>{label}
+            <input type="number" step={step} value={form[k]} onChange={(e) => setForm({ ...form, [k]: Number(e.target.value) })} />
+          </label>
+        ))}
+      </div>
+      {error && <p className="error">{error}</p>}
+      <button disabled={diff.length === 0} onClick={() => void save()}>Save context parameters</button>
     </section>
   );
 }

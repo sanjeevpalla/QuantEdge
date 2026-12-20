@@ -6,7 +6,7 @@ Paper-only research and paper-trading platform for NIFTY and BANKNIFTY intraday 
 - Design: [docs/QuantEdge_HLD.md](docs/QuantEdge_HLD.md)
 - Strategy rules: [docs/STRATEGY_RULEBOOK.md](docs/STRATEGY_RULEBOOK.md) (v0.16.0)
 
-**Status: Phase 1 (foundation).** Dashboard login, versioned settings with an audit log, FYERS connection, system health, the worker and scheduler, symbol-master archive and coverage-aware history download are in place. Strategies, risk engine, backtesting, paper trading and charts are not built yet.
+**Status: Phase 2 (market data and context).** Live FYERS index feed with 5-minute candle building, coverage-aware history backfill, daily market context (PDH/PDL, pivots, CPR and width class, virgin CPRs, gaps, swings, cross-index state) and a live chart with levels and data-quality indicators. Strategies, risk engine, backtesting and paper trading are not built yet.
 
 ## Requirements
 
@@ -33,7 +33,8 @@ If port 8080 is taken, set `DASHBOARD_PORT`, `DASHBOARD_URL` and `FYERS_REDIRECT
 | `frontend` | React dashboard served by nginx; proxies `/api` to the backend |
 | `backend-api` | FastAPI on 127.0.0.1:8000 |
 | `worker` | Celery worker (symbol-master refresh, later backfills and backtests) |
-| `scheduler` | Celery beat: heartbeat every minute, symbol master at 08:30 IST on weekdays. Run exactly one. |
+| `scheduler` | Celery beat, weekdays IST: symbol master 08:30, backfill + context 09:00, history vs live check 15:45; heartbeat every minute. Run exactly one. |
+| `marketfeed` | FYERS Data WebSocket, 09:00–15:40 IST on weekdays: index ticks to 5m candles, stale-feed and missing-candle alerts |
 | `postgres` | PostgreSQL 16 + TimescaleDB |
 | `redis` | Sessions, Celery broker, cache |
 
@@ -42,10 +43,12 @@ If port 8080 is taken, set `DASHBOARD_PORT`, `DASHBOARD_URL` and `FYERS_REDIRECT
 1. On your FYERS app, register the redirect URI shown on the dashboard's Settings page (`FYERS_REDIRECT_URI`).
 2. Settings → **Connect FYERS**. Tokens expire daily at 06:30 IST, so connect once each trading day.
 
-## Phase 0 data commands
+## Data commands
 
 | Step | Command |
 |---|---|
+| Backfill 5m spot history (coverage-aware; also runs daily at 09:00 IST) | `docker compose run --rm backend-api python -m app.cli backfill --days 150` |
+| Build the market context for a date | `docker compose run --rm backend-api python -m app.cli context --date 2026-12-21` |
 | Archive and load the symbol master now (also runs daily at 08:30 IST) | `docker compose run --rm backend-api python -m app.cli symbols` |
 | Data feasibility report (needs FYERS connected) | `docker compose run --rm backend-api python -m app.cli feasibility --expiry NIFTY:2026-12-15:weekly --expiry BANKNIFTY:2026-11-25:monthly` |
 

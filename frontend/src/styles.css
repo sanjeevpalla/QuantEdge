@@ -49,3 +49,12 @@ th { background: #f9fafb; font-weight: 600; color: var(--muted); }
 
 .login { display: grid; place-items: center; min-height: 100vh; }
 .login .card { width: 340px; display: flex; flex-direction: column; }
+
+.toolbar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .75rem; }
+.toolbar select, .toolbar input[type=date] { padding: .35rem .5rem; border: 1px solid #d0d5dd; border-radius: 6px; font: inherit; }
+.chip { margin: 0; padding: .2rem .55rem; border: 1px solid; border-radius: 999px; font-size: .8rem; background: var(--panel); }
+.chart-wrap { position: relative; margin-bottom: 1rem; }
+.chart { height: 520px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.chart-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); padding: 2rem; text-align: center; }
+table.compact { margin-bottom: .5rem; } table.compact th, table.compact td { padding: .35rem .6rem; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 0 1rem; }

@@ -209,3 +209,19 @@ class AuditLog(Base):
     old_value: Mapped[dict | None] = mapped_column(JSONB)
     new_value: Mapped[dict | None] = mapped_column(JSONB)
     details: Mapped[dict | None] = mapped_column(JSONB)
+
+
+class MarketContext(Base):
+    """Pre-market context per underlying and trading day (spec §8.3). Recomputed in place when re-run."""
+
+    __tablename__ = "market_context"
+    __table_args__ = (UniqueConstraint("underlying", "trading_date"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    underlying: Mapped[str] = mapped_column(String(20))
+    trading_date: Mapped[date] = mapped_column(Date, index=True)
+    context_version: Mapped[str] = mapped_column(String(20))
+    settings_version: Mapped[int] = mapped_column(Integer)
+    context: Mapped[dict] = mapped_column(JSONB)
+    data_quality: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

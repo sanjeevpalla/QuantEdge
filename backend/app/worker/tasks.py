@@ -32,3 +32,62 @@ def refresh_symbol_master(self) -> list[dict]:
         db.add(SystemEvent(event_type="SYMBOL_MASTER_REFRESHED", severity="INFO",
                            message="symbol master archived and loaded", details={"segments": results}))
     return results
+
+
+def _ist_today():
+    return now_utc().astimezone(IST).date()
+
+
+@celery.task
+def premarket_prepare() -> dict:
+    """09:00 IST: backfill spot history up to yesterday, then build today's context for both indices."""
+    from datetime import timedelta
+
+    from app.context.service import compute_context, store_context
+    from app.market_data.backfill import backfill_spot, history_client
+    from app.market_data.candles_repo import lookback_start
+    from app.settings.service import get_active
+
+    settings = get_settings()
+    today = _ist_today()
+    result: dict = {"date": today.isoformat()}
+    with session_scope() as db:
+        _, config = get_active(db)
+        underlyings = list(config.market.underlyings)
+        client = history_client(db, settings)
+        if client is None:
+            db.add(SystemEvent(event_type="FYERS_NOT_CONNECTED", severity="WARN",
+                               message="pre-market backfill skipped: connect FYERS from Settings"))
+        else:
+            start = lookback_start(today, config.context.cpr_class_lookback_days + 5)
+            result["backfill"] = backfill_spot(db, client, settings, start, today - timedelta(days=1), underlyings)
+    with session_scope() as db:
+        result["context"] = {}
+        for und in underlyings:
+            ctx = compute_context(db, und, today)
+            store_context(db, ctx)
+            result["context"][und] = ctx.get("data_quality", [])
+    return result
+
+
+@celery.task
+def postclose_backfill() -> dict:
+    """15:45 IST: fetch today's history and compare it with the live candles."""
+    from app.market_data.backfill import backfill_spot, compare_live_with_history, history_client
+    from app.market_data.candles_repo import index_instrument
+    from app.settings.service import get_active
+
+    settings = get_settings()
+    today = _ist_today()
+    with session_scope() as db:
+        _, config = get_active(db)
+        client = history_client(db, settings)
+        if client is None:
+            return {"skipped": "FYERS not connected"}
+        out = {"backfill": backfill_spot(db, client, settings, today, today, list(config.market.underlyings))}
+        out["live_vs_history"] = {}
+        for und in config.market.underlyings:
+            inst = index_instrument(db, und)
+            if inst:
+                out["live_vs_history"][und] = compare_live_with_history(db, inst.id, today)
+        return out

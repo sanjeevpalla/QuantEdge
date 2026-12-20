@@ -43,3 +43,14 @@ def test_risk_can_be_tightened():
 def test_invalid_configs_rejected(cfg):
     with pytest.raises(ValidationError):
         AppConfig.model_validate(cfg)
+
+
+def test_context_defaults_match_rulebook_and_validate_order():
+    c = AppConfig().context
+    assert (c.cpr_class_lookback_days, c.cpr_narrow_below_percentile, c.cpr_wide_above_percentile,
+            c.cpr_very_wide_above_percentile) == (60, 30, 70, 90)
+    assert (c.virgin_max_wick_entries, c.virgin_max_age_days, c.gap_min_size_pct, c.gap_big_size_pct) == (2, 6, .15, .5)
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"context": {"cpr_narrow_below_percentile": 80}})
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"context": {"gap_big_size_pct": 0.1}})

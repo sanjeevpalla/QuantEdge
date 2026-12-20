@@ -106,6 +106,34 @@ class DataSection(_Strict):
     reconciliation: ReconciliationSection = Field(default_factory=ReconciliationSection)
 
 
+class ContextSection(_Strict):
+    """Rulebook §2 parameters approved 2026-12-20. Changing them changes strategy behaviour: confirm required."""
+
+    cpr_class_lookback_days: int = Field(60, ge=20, le=250)
+    cpr_narrow_below_percentile: float = Field(30, gt=0, lt=100)
+    cpr_wide_above_percentile: float = Field(70, gt=0, lt=100)
+    cpr_very_wide_above_percentile: float = Field(90, gt=0, lt=100)
+    virgin_max_wick_entries: int = Field(2, ge=0, le=5)
+    virgin_max_age_days: int = Field(6, ge=1, le=14)
+    gap_min_size_pct: float = Field(0.15, gt=0, le=2)
+    gap_big_size_pct: float = Field(0.50, gt=0, le=5)
+    gap_max_days_open: int = Field(3, ge=1, le=10)
+    swing_daily_bars: int = Field(2, ge=1, le=5)
+    swing_intraday_bars: int = Field(3, ge=1, le=6)
+    near_level_tolerance_pct: float = Field(0.10, gt=0, le=1)
+    candle_finalization_grace_seconds: int = Field(5, ge=1, le=60)
+    feed_stale_seconds: int = Field(30, ge=5, le=300)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> "ContextSection":
+        if not (self.cpr_narrow_below_percentile < self.cpr_wide_above_percentile
+                < self.cpr_very_wide_above_percentile):
+            raise ValueError("CPR percentiles must be narrow < wide < very wide")
+        if self.gap_big_size_pct < self.gap_min_size_pct:
+            raise ValueError("gap_big_size_pct must be at least gap_min_size_pct")
+        return self
+
+
 class AppConfig(_Strict):
     app: AppSection = Field(default_factory=AppSection)
     capital: CapitalSection = Field(default_factory=CapitalSection)
@@ -115,6 +143,7 @@ class AppConfig(_Strict):
     alerts: AlertsSection = Field(default_factory=AlertsSection)
     execution: ExecutionSection = Field(default_factory=ExecutionSection)
     data: DataSection = Field(default_factory=DataSection)
+    context: ContextSection = Field(default_factory=ContextSection)
 
     def risk_amounts_inr(self) -> dict[str, float]:
         cap = self.capital.initial_capital_inr
@@ -122,5 +151,5 @@ class AppConfig(_Strict):
                 "max_daily_loss_inr": round(cap * self.risk.max_daily_loss_pct / 100, 2)}
 
 
-EDITABLE_SECTIONS = {"capital", "risk", "market", "options", "alerts", "execution", "data"}
-CONFIRM_REQUIRED = {"capital", "risk"}  # spec §14.3: confirm changes to risk limits
+EDITABLE_SECTIONS = {"capital", "risk", "market", "options", "alerts", "execution", "data", "context"}
+CONFIRM_REQUIRED = {"capital", "risk", "context"}  # spec §14.3: risk limits and strategy rules

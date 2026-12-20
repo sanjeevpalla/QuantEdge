@@ -83,6 +83,35 @@ def cmd_feasibility(args: argparse.Namespace) -> None:
     print(f"Report: {mpath}\nJSON:   {jpath}")
 
 
+def cmd_backfill(args: argparse.Namespace) -> None:
+    from datetime import timedelta
+
+    from app.db.session import session_scope
+    from app.market_data.backfill import backfill_spot, history_client
+
+    settings = get_settings()
+    end = now_utc().astimezone(IST).date() - timedelta(days=1)
+    with session_scope() as db:
+        client = history_client(db, settings)
+        if client is None:
+            sys.exit("No active FYERS token. Connect FYERS from the dashboard Settings page first.")
+        for r in backfill_spot(db, client, settings, end - timedelta(days=args.days), end, args.underlying):
+            print(json.dumps(r))
+
+
+def cmd_context(args: argparse.Namespace) -> None:
+    from app.context.service import compute_context, store_context
+    from app.db.session import session_scope
+
+    day = date.fromisoformat(args.date) if args.date else now_utc().astimezone(IST).date()
+    with session_scope() as db:
+        for und in args.underlying:
+            ctx = compute_context(db, und, day)
+            store_context(db, ctx)
+            print(json.dumps({"underlying": und, "date": day.isoformat(), "data_quality": ctx.get("data_quality"),
+                              "cpr": ctx.get("cpr"), "virgin_cprs": len(ctx.get("virgin_cprs", []))}))
+
+
 def main(argv: list[str] | None = None) -> None:
     configure_logging(get_settings().log_level)
     p = argparse.ArgumentParser(prog="app.cli")
@@ -98,6 +127,14 @@ def main(argv: list[str] | None = None) -> None:
     t = sub.add_parser("token", help="exchange an auth code for an access token")
     t.add_argument("--auth-code", required=True)
     t.set_defaults(func=cmd_token)
+    b = sub.add_parser("backfill", help="backfill 5m spot history from FYERS (coverage-aware)")
+    b.add_argument("--days", type=int, default=150, help="calendar days back from yesterday")
+    b.add_argument("--underlying", nargs="+", default=["NIFTY", "BANKNIFTY"])
+    b.set_defaults(func=cmd_backfill)
+    c = sub.add_parser("context", help="build and store the market context for a date")
+    c.add_argument("--date", help="YYYY-MM-DD (default: today IST)")
+    c.add_argument("--underlying", nargs="+", default=["NIFTY", "BANKNIFTY"])
+    c.set_defaults(func=cmd_context)
     f = sub.add_parser("feasibility", help="Phase 0 history feasibility check")
     f.add_argument("--spot-days", type=int, default=30)
     f.add_argument("--expiry", action="append",

@@ -18,5 +18,9 @@ celery.conf.update(
         # Before the 09:15 open; FYERS updates its symbol master each trading day.
         "symbol-master-refresh": {"task": "app.worker.tasks.refresh_symbol_master",
                                   "schedule": crontab(hour=8, minute=30, day_of_week="mon-fri")},
+        "premarket-prepare": {"task": "app.worker.tasks.premarket_prepare",
+                              "schedule": crontab(hour=9, minute=0, day_of_week="mon-fri")},
+        "postclose-backfill": {"task": "app.worker.tasks.postclose_backfill",
+                               "schedule": crontab(hour=15, minute=45, day_of_week="mon-fri")},
     },
 )

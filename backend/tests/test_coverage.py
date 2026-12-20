@@ -73,3 +73,20 @@ def test_content_hash_is_order_independent_and_detects_revisions():
     assert content_hash(c) == content_hash(list(reversed(c)))
     revised = [*c[:2], RawCandle(c[2].ts, Decimal(100), Decimal(102), Decimal(99), Decimal(100), 10)]
     assert content_hash(c) != content_hash(revised)
+
+
+def test_holiday_inside_response_is_final_not_retried():
+    d1, hol, d3 = date(2026, 12, 23), date(2026, 12, 24), date(2026, 12, 25)
+    result = HistoryResult("FYERS", "X", "5m", "ok", candles=_candles(d1, 75) + _candles(d3, 75))
+    days = {d.trading_date: d for d in split_by_day(result, [d1, hol, d3], NOW)}
+    assert days[hol].status == NOT_AVAILABLE and days[hol].error == "NO_SESSION"
+    assert not needs_fetch(CoverageState(days[hol].status, days[hol].retry_after), NOW)
+
+
+def test_contiguous_runs_split_on_gaps_and_length():
+    from app.market_data.coverage import contiguous_runs
+
+    days = [date(2026, 12, 4), date(2026, 12, 7), date(2026, 12, 8), date(2026, 12, 15)]  # Fri, Mon, Tue, next Tue
+    assert contiguous_runs(days, 90) == [days[:3], days[3:]]
+    long = [date(2026, 1, 1) + timedelta(days=i) for i in range(0, 120)]
+    assert all((r[-1] - r[0]).days < 90 for r in contiguous_runs(long, 90))

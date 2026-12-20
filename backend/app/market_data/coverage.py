@@ -53,6 +53,17 @@ def days_to_fetch(days: list[date], existing: dict[date, CoverageState], now: da
     return [d for d in days if needs_fetch(existing.get(d), now, force)]
 
 
+def contiguous_runs(days: list[date], max_len: int) -> list[list[date]]:
+    """Split sorted days into runs with no gap longer than a weekend, each at most `max_len` calendar days."""
+    runs: list[list[date]] = []
+    for d in sorted(days):
+        if runs and (d - runs[-1][-1]).days <= 3 and (d - runs[-1][0]).days < max_len:
+            runs[-1].append(d)
+        else:
+            runs.append([d])
+    return runs
+
+
 def content_hash(candles: list[RawCandle]) -> str:
     rows = [[c.ts.isoformat(), str(c.open), str(c.high), str(c.low), str(c.close), c.volume, c.open_interest]
             for c in sorted(candles, key=lambda c: c.ts)]
@@ -77,11 +88,16 @@ def split_by_day(result: HistoryResult, requested_days: list[date], now: datetim
     for c in result.candles:
         by_day[ist_trading_date(c.ts)].append(c)
 
+    last_day_with_data = max(by_day) if by_day else None
     out = []
     for d in requested_days:
         candles = sorted(by_day.get(d, []), key=lambda c: c.ts)
         if not candles:
-            out.append(DayCoverage(d, EMPTY, [], expected, None, now + RETRY_BACKOFF[EMPTY]))
+            if last_day_with_data and d < last_day_with_data:
+                # Later days in the same response have data: no session that day (exchange holiday). Final.
+                out.append(DayCoverage(d, NOT_AVAILABLE, [], expected, None, None, "NO_SESSION"))
+            else:
+                out.append(DayCoverage(d, EMPTY, [], expected, None, now + RETRY_BACKOFF[EMPTY]))
             continue
         status = COMPLETE if len(candles) >= expected else PARTIAL
         out.append(DayCoverage(d, status, candles, expected, content_hash(candles), None))

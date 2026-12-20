@@ -5,6 +5,47 @@ import { Status } from "../components/Status";
 
 const inr = (n: number) => `₹${n.toLocaleString("en-IN")}`;
 
+interface Overview {
+  feed: { state: string; last_tick_at?: string | null };
+  trading_date: string;
+  indices: Record<string, {
+    last: { price: string; exch_ts: string } | null;
+    previous_day: { close: string } | null;
+    cpr: { top: string; bottom: string; class: string } | null;
+    context_ready: boolean;
+    data_quality: string[];
+  }>;
+}
+
+function MarketsCard() {
+  const { data, error } = useApi<Overview>("/market/overview", 5_000);
+  return (
+    <section className="card wide">
+      <h2>Markets {data && <Status value={data.feed.state.toLowerCase()} />}</h2>
+      {error && <p className="error">{error}</p>}
+      {data && (
+        <table className="compact">
+          <thead><tr><th>Index</th><th>Last</th><th>Change vs prev. close</th><th>CPR today</th><th>Context</th></tr></thead>
+          <tbody>{Object.entries(data.indices).map(([name, ix]) => {
+            const last = ix.last ? Number(ix.last.price) : null;
+            const prev = ix.previous_day ? Number(ix.previous_day.close) : null;
+            const chg = last !== null && prev ? ((last - prev) / prev) * 100 : null;
+            return (
+              <tr key={name}>
+                <td><Link to="/chart">{name}</Link></td>
+                <td>{last?.toLocaleString("en-IN") ?? "—"}</td>
+                <td className={chg === null ? "" : chg >= 0 ? "notice" : "error"}>{chg === null ? "—" : `${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%`}</td>
+                <td>{ix.cpr ? `${ix.cpr.bottom} – ${ix.cpr.top} (${ix.cpr.class.toLowerCase().replaceAll("_", " ")})` : "—"}</td>
+                <td>{ix.context_ready ? (ix.data_quality.length ? ix.data_quality.join(", ") : "ready") : "not built yet (09:00 IST job)"}</td>
+              </tr>
+            );
+          })}</tbody>
+        </table>
+      )}
+    </section>
+  );
+}
+
 export function ControlCenter() {
   const settings = useApi<SettingsOut>("/settings");
   const health = useApi<SystemHealth>("/health", 30_000);
@@ -14,8 +55,9 @@ export function ControlCenter() {
   return (
     <>
       <h1>Control Center</h1>
-      <p className="lead">The market feed, signals and paper positions are not running yet: they arrive in Phases 2–6.</p>
+      <p className="lead">Signals and paper positions are not running yet: they arrive in Phases 3–6.</p>
       <div className="grid">
+        <MarketsCard />
         <section className="card">
           <h2>Risk limits</h2>
           {settings.error && <p className="error">{settings.error}</p>}
