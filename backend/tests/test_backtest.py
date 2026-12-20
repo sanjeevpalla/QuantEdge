@@ -304,6 +304,53 @@ def test_trailed_stop_is_hit_from_the_next_bar():
     assert plain.exit_reason == "SQUARE_OFF"  # without trailing the original stop is never reached
 
 
+
+def _spot(m, ts, **kw):
+    m.spot["NIFTY"] = [replace(b, **{k: D(v) for k, v in kw.items()}) if b.ts == ts else b for b in m.spot["NIFTY"]]
+
+
+def test_index_trigger_ignores_an_option_dip_while_the_index_holds():
+    m, _ = market({ist(9, 35): bar_with(low=1)})  # the option prints through its stop; the index never moves
+    (opt,), _ = run([sig()], m)
+    assert opt.exit_reason == "STOP"
+    for model in ("UNDERLYING_TOUCH", "UNDERLYING_CLOSE"):
+        m, _ = market({ist(9, 35): bar_with(low=1)})
+        (res,), _ = run([sig()], m, p=replace(P, trigger_model=model))
+        assert res.exit_reason == "SQUARE_OFF" and res.payload["trigger_model"] == model
+
+
+def test_index_touch_sells_at_the_option_bar_low():
+    m, atm = market({ist(9, 40): bar_with(low=80)})
+    _spot(m, ist(9, 40), low=25689)  # trades 1 point through the 25690 stop
+    (res,), _ = run([sig()], m, p=replace(P, trigger_model="UNDERLYING_TOUCH"))
+    assert res.exit_reason == "STOP" and res.exit_ts == ist(9, 40) and D(res.payload["exits"][0]["mid"]) == 80
+
+
+def test_index_touch_gap_sells_at_the_option_open():
+    m, atm = market({ist(9, 40): bar_with(open=70, low=60)})
+    _spot(m, ist(9, 40), open=25680, low=25675)
+    (res,), _ = run([sig()], m, p=replace(P, trigger_model="UNDERLYING_TOUCH"))
+    assert res.exit_reason == "STOP" and D(res.payload["exits"][0]["mid"]) == 70
+
+
+def test_index_close_needs_a_close_beyond_and_sells_next_open():
+    m, _ = market({ist(9, 45): bar_with(open=75)})
+    _spot(m, ist(9, 40), low=25680)  # a wick through the stop, closing back above: no exit
+    _spot(m, ist(9, 50), low=25680, close=25685)  # closes beyond
+    (res,), _ = run([sig()], m, p=replace(P, trigger_model="UNDERLYING_CLOSE"))
+    assert res.exit_reason == "STOP" and res.exit_ts == ist(9, 55)
+    m, _ = market({ist(9, 45): bar_with(open=75)})
+    _spot(m, ist(9, 40), close=25685)
+    (res,), _ = run([sig()], m, p=replace(P, trigger_model="UNDERLYING_CLOSE"))
+    assert res.exit_ts == ist(9, 45) and D(res.payload["exits"][0]["mid"]) == 75
+
+
+def test_index_trigger_uses_the_trailed_spot_stop():
+    m, _ = _trail_market()
+    _spot(m, ist(9, 45), low=25699)  # below the trailed stop 25700, above the original 25690
+    (res,), _ = run([sig()], m, p=replace(TRAIL, trigger_model="UNDERLYING_TOUCH"))
+    assert res.exit_reason == "STOP" and res.exit_ts == ist(9, 45)
+
 def test_spot_study_trailing_and_no_target():
     bars = spot_bars()
     bars = [replace(b, close=D(25750), high=D(25760)) if b.ts == ist(9, 30) else b for b in bars]

@@ -62,6 +62,7 @@ class BacktestRequest(BaseModel):
     spread_pct: float = Field(1.0, ge=0, le=20)
     slippage_ticks: int = Field(1, ge=0, le=20)
     min_bar_volume: int = Field(1, ge=0)
+    trigger_model: Literal["OPTION_PREMIUM", "UNDERLYING_TOUCH", "UNDERLYING_CLOSE"] = "OPTION_PREMIUM"
 
     @model_validator(mode="before")
     @classmethod
@@ -93,7 +94,7 @@ def versions(settings_version: int) -> dict:
         "settings": settings_version,
         "lot_sizes": lot_table_hash(),
         "charges": [f"{s.effective_from}:{s.source}" for s in SCHEDULES],
-        "trigger_model": TRIGGER_MODEL,
+        "trigger_model_default": TRIGGER_MODEL,
     }
 
 
@@ -132,6 +133,7 @@ def _sim_params(config, req: BacktestRequest) -> SimParams:
         min_days_to_expiry=config.options.min_days_to_expiry,
         use_target_exit=load_shared().target.fixed_exit,
         trailing=load_shared().target.trailing_enabled,
+        trigger_model=req.trigger_model,
     )
 
 
@@ -317,12 +319,17 @@ def assumptions(req: BacktestRequest, p: SimParams, spot_only: bool) -> list[str
         f"No historical bid/ask: the bar open is the mid; spread assumed {p.spread_pct}% of premium; "
         f"{p.slippage_ticks} tick(s) slippage per fill.",
         "Entry at the open of the option bar after the signal candle.",
-        "Long-option stop: Black-Scholes repricing at the spot stop (as live, spec §10.4); trigger on the option "
-        "premium; a gap through the stop fills at the bar open. "
+        ("Long-option stop: Black-Scholes repricing at the spot stop (as live, spec §10.4); trigger on the option "
+         "premium; a gap through the stop fills at the bar open. " if p.trigger_model == "OPTION_PREMIUM" else
+         "Long-option stop on the index: exit when the index bar trades through the spot stop, sold at the option "
+         "bar's low (worst price of the bar), or at its open if the index opened through the stop. "
+         if p.trigger_model == "UNDERLYING_TOUCH" else
+         "Long-option stop on the index: exit when a 5-minute index candle closes beyond the spot stop, sold at "
+         "the next option bar's open. ")
         + ("Target exit at the 2R option premium (stop checked first in a bar). " if p.use_target_exit
            else "No fixed target exit: the 2R target is a reference (rulebook 0.18). ")
         + ("After each bar the spot stop trails behind any daily pivot or CPR edge the bar closed beyond, and the "
-           "option stop is repriced from it for the following bars." if p.trailing else ""),
+           "stop is moved for the following bars." if p.trailing else ""),
         f"Credit spreads have no stop and close at square-off ({p.square_off:%H:%M} IST).",
         "Charges from the dated schedule in force on each trade date (spec §10.4).",
         "Risk engine identical to live: one lot per trade, no rupee loss cap (spec v1.8); premium or margin must fit "

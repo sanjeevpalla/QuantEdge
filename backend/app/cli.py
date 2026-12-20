@@ -199,7 +199,7 @@ def cmd_backtest(args: argparse.Namespace) -> None:
     from app.market_data.backfill import history_client
 
     params = {"start_date": args.start, "end_date": args.end, "underlyings": args.underlying, "mode": args.mode,
-              "spread_pct": args.spread_pct}
+              "spread_pct": args.spread_pct, "trigger_model": args.trigger}
     if args.capital:
         params["capital_inr"] = args.capital
     if args.strategies:
@@ -271,6 +271,8 @@ def main(argv: list[str] | None = None) -> None:
     bt.add_argument("--option-modes", nargs="+", choices=["BUY_OPTIONS", "DEFINED_RISK_SELLING"])
     bt.add_argument("--strike", choices=["ATM", "ITM1", "OTM1"])
     bt.add_argument("--spread-pct", type=float, default=1.0)
+    bt.add_argument("--trigger", default="OPTION_PREMIUM",
+                    choices=["OPTION_PREMIUM", "UNDERLYING_TOUCH", "UNDERLYING_CLOSE"], help="long-option stop trigger")
     bt.set_defaults(func=cmd_backtest)
     f = sub.add_parser("feasibility", help="Phase 0 history feasibility check")
     f.add_argument("--spot-days", type=int, default=30)

@@ -6,9 +6,16 @@ of the bar after the signal candle, so the signal never sees its own fill bar.
 
 Fill model (no historical bid/ask): the bar open is taken as the mid; a buy fills at mid x (1 + spread/2)
 plus slippage ticks, a sell at mid x (1 - spread/2) less slippage ticks, rounded to the tick against us.
-Exit triggers use the option premium (`OPTION_PREMIUM`): stop if the bar opens at or below the stop (gap: fill
-at the open, a stop overrun) or trades through it; target (only when `use_target_exit`) if the bar trades
-through it; both in one bar -> stop first. Credit spreads have no stop (width-based risk, spec §22 item 9) and
+Exit triggers (`SimParams.trigger_model`, stored on every trade):
+- `OPTION_PREMIUM`: stop if the option bar opens at or below the option stop (gap: fill at the open, a stop
+  overrun) or trades through it.
+- `UNDERLYING_TOUCH`: stop when the index bar trades through the spot stop. The option is sold at that bar's open
+  if the index opened beyond the stop, else at the option bar's low (the worst price of the bar: the exact
+  moment of the touch is unknown, so this is the conservative fill).
+- `UNDERLYING_CLOSE`: stop when a 5-minute index candle closes beyond the spot stop; the option is sold at the
+  next bar's open.
+Target (only when `use_target_exit`) if the option bar trades through it; stop and target in one bar -> stop.
+Credit spreads have no stop (width-based risk, spec §22 item 9) and
 are closed at square-off.
 
 Trailing (rulebook §2.9.1): after each bar, a long option's spot stop steps behind any pivot the spot bar closed
@@ -28,7 +35,8 @@ from app.risk.engine import DayRisk, Health, RiskDecision, RiskLimits, evaluate,
 from app.risk.trailing import option_stop, trail_stop
 
 FIVE = timedelta(minutes=5)
-TRIGGER_MODEL = "OPTION_PREMIUM"
+TRIGGER_MODEL = "OPTION_PREMIUM"  # default
+TRIGGER_MODELS = ("OPTION_PREMIUM", "UNDERLYING_TOUCH", "UNDERLYING_CLOSE")
 NO_OPTION_DATA = "NO_OPTION_DATA"
 LOT_SIZE_UNKNOWN = "LOT_SIZE_UNKNOWN"
 NO_EXPIRY = "NO_EXPIRY"
@@ -58,6 +66,7 @@ class SimParams:
     min_days_to_expiry: int = 0
     use_target_exit: bool = True  # False under rulebook 0.18: the 2R target is a reference only
     trailing: bool = False  # rulebook §2.9.1 pivot trailing stop
+    trigger_model: str = TRIGGER_MODEL  # one of TRIGGER_MODELS
 
 
 @dataclass(frozen=True)
@@ -347,9 +356,18 @@ def _manage(pos: Position, m: DayMarket, t: datetime, sq: datetime, p: SimParams
     b = bars[f.contract_key]
     if b is None:
         return
-    stop = pos.stop_premium
     target = pos.setup.target_premium if p.use_target_exit else None
     tick = m.contracts[f.contract_key].tick_size
+    if p.trigger_model != "OPTION_PREMIUM":
+        hit = _spot_stop_hit(pos, m, t, p)
+        if hit is not None:
+            pos.exits = [Fill(f.contract_key, "SELL", _sell(hit(b), p, tick), hit(b), t)]
+            pos.exit_reason = "STOP"
+        elif target is not None and b.high >= target:
+            pos.exits = [Fill(f.contract_key, "SELL", _sell(target, p, tick), target, t)]
+            pos.exit_reason = "TARGET"
+        return
+    stop = pos.stop_premium
     if b.ts > f.ts and b.open <= stop:
         level, reason = b.open, "STOP"  # gapped through the stop: filled at the open
     elif b.low <= stop:
@@ -360,6 +378,28 @@ def _manage(pos: Position, m: DayMarket, t: datetime, sq: datetime, p: SimParams
         return
     pos.exits = [Fill(f.contract_key, "SELL", _sell(level, p, tick), level, t)]
     pos.exit_reason = reason
+
+
+def _spot_stop_hit(pos: Position, m: DayMarket, t: datetime, p: SimParams):
+    """Under an index trigger: None, or a function giving the option exit mid from this bar's option bar."""
+    if pos.spot_stop is None:
+        return None
+    long = pos.signal.direction == "LONG"
+    stop = pos.spot_stop
+    if p.trigger_model == "UNDERLYING_CLOSE":
+        prev = m.spot_at(pos.signal.underlying, t - FIVE)
+        if t <= pos.entries[0].ts or prev is None or prev.ts < pos.entries[0].ts:
+            return None  # only candles that closed while the position was open
+        beyond = prev.close <= stop if long else prev.close >= stop
+        return (lambda b: b.open) if beyond else None
+    bar = m.spot_at(pos.signal.underlying, t)
+    if bar is None:
+        return None
+    if t > pos.entries[0].ts and (bar.open <= stop if long else bar.open >= stop):
+        return lambda b: b.open  # the index opened through the stop
+    if bar.low <= stop if long else bar.high >= stop:
+        return lambda b: b.low  # touched inside the bar: worst option price of the bar
+    return None
 
 
 def _trail(pos: Position, m: DayMarket, t: datetime, p: SimParams) -> None:
@@ -439,7 +479,7 @@ def _close(pos: Position, risk: DayRisk, day: date, p: SimParams) -> tuple[DayRi
         capital=pos.decision.capital_inr,
         expiry=pos.setup.expiry,
         payload={
-            "trigger_model": TRIGGER_MODEL,
+            "trigger_model": p.trigger_model,
             "entries": [f.as_dict() for f in pos.entries],
             "exits": [f.as_dict() for f in pos.exits],
             "charges": ch.as_dict(),
