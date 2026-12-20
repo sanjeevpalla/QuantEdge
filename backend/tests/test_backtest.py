@@ -26,10 +26,15 @@ def ist(h, m, d=DAY):
 # ---- reference and contracts --------------------------------------------------------------------------------
 def test_lot_sizes_are_dated_by_expiry_and_unknown_before_the_first_entry():
     assert lot_size("NIFTY", date(2026, 1, 6)) == 65
-    assert lot_size("NIFTY", date(2025, 12, 23)) is None
-    assert lot_size("BANKNIFTY", date(2026, 1, 27)) == 30
-    assert lot_size("BANKNIFTY", date(2026, 1, 20)) is None
-    assert contract_info("NIFTY", date(2025, 12, 23), D(25000), "CE", "X") is None
+    assert lot_size("NIFTY", date(2025, 12, 23)) == 75 and lot_size("NIFTY", date(2025, 12, 30)) == 75
+    assert lot_size("NIFTY", date(2025, 1, 2)) == 75 and lot_size("NIFTY", date(2024, 12, 19)) == 25
+    assert lot_size("NIFTY", date(2025, 1, 30)) == 25  # monthly that kept the old lot
+    assert lot_size("NIFTY", date(2024, 11, 28)) is None  # before the first entry
+    assert lot_size("BANKNIFTY", date(2026, 1, 27)) == 30 and lot_size("BANKNIFTY", date(2025, 12, 30)) == 35
+    assert lot_size("BANKNIFTY", date(2025, 7, 31)) == 35 and lot_size("BANKNIFTY", date(2025, 5, 29)) == 30
+    assert lot_size("BANKNIFTY", date(2025, 6, 26)) is None  # sources disagree
+    assert lot_size("BANKNIFTY", date(2025, 1, 29)) == 15
+    assert contract_info("NIFTY", date(2024, 11, 28), D(25000), "CE", "X") is None
 
 
 def test_strikes_from_weekly_and_monthly_symbols():

@@ -5,13 +5,54 @@
 # first entry have no recorded lot size, and the backtest rejects them (LOT_SIZE_UNKNOWN) instead of guessing.
 #
 # Add an earlier entry only from an NSE circular, and record it in `source`.
+#
+# `exceptions` list single expiries that do not follow the entry they fall in (a monthly contract that kept its
+# old lot while weeklies had moved on). `lot_size: null` marks an expiry whose lot the sources leave unclear: the
+# backtest rejects it (LOT_SIZE_UNKNOWN) rather than guess. Lots before the first entry are unknown.
 NIFTY:
+  - from_expiry: 2024-12-05   # earliest expiry covered here; 25 is the "present lot" of FAOP64625
+    lot_size: 25
+    source: >-
+      NSE circular NSE/FAOP/64625 (Oct 2024, nsearchives.nseindia.com/content/circulars/FAOP64625.pdf): present
+      lot 25, kept by existing contracts. Last weekly with the old lot 2024-12-19, last monthly 2025-01-30
+      (Zerodha bulletin 393605, FYERS notice of 21 Oct 2024).
+  - from_expiry: 2025-01-02   # first weekly expiry with the revised lot
+    lot_size: 75
+    source: >-
+      NSE circular NSE/FAOP/64625: NIFTY 25 -> 75 for contracts introduced from 20 Nov 2024. First weekly with the
+      new lot 2025-01-02, first monthly 2025-02-27 (Zerodha bulletin 393605, FYERS notice of 21 Oct 2024).
+    exceptions:
+      - expiry: 2025-01-30
+        lot_size: 25
+        source: Last monthly expiry with the existing lot (FAOP64625; Zerodha bulletin 393605).
   - from_expiry: 2026-01-06   # first weekly expiry with the revised lot
     lot_size: 65
     source: >-
       NSE circular NSE/FAOP/70616 (3 Oct 2025): NIFTY 75 -> 65; last old-lot weekly 2025-12-23, first new
       2026-01-06. Confirmed by the FYERS symbol master archived 2026-12 (lot 65 on all listed expiries).
 BANKNIFTY:
+  - from_expiry: 2024-12-01   # earliest expiry covered here; monthly only (weeklies ended Nov 2024)
+    lot_size: 15
+    source: >-
+      NSE circular NSE/FAOP/64625: present lot 15, kept by existing contracts. Last monthly with the old lot
+      2025-01-29 (Zerodha bulletin 393605, FYERS notice of 21 Oct 2024).
+  - from_expiry: 2025-02-26   # first monthly expiry with the revised lot
+    lot_size: 30
+    source: >-
+      NSE circular NSE/FAOP/64625: BANKNIFTY 15 -> 30; first monthly with the new lot 2025-02-26.
+    exceptions:
+      - expiry: 2025-06-26
+        lot_size: null
+        source: >-
+          Unclear. NSE/FAOP/67372 (28 Mar 2025) keeps the existing monthlies of 24 Apr, 29 May and 26 Jun 2025 at
+          30 (Angel One notice) but gives every quarterly contract traded from 25 Apr 2025 the revised lot 35, and
+          26 Jun 2025 is a quarterly expiry.
+  - from_expiry: 2025-07-31   # first monthly expiry with the revised lot
+    lot_size: 35
+    source: >-
+      NSE circular NSE/FAOP/67372 (28 Mar 2025, nsearchives.nseindia.com/content/circulars/FAOP67372.pdf):
+      BANKNIFTY 30 -> 35 from 25 Apr 2025; first monthly with the new lot 2025-07-31. Last monthly with 35:
+      2025-12-30 (NSE/FAOP/70616; Zerodha bulletin 429705).
   - from_expiry: 2026-01-27   # first monthly expiry with the revised lot
     lot_size: 30
     source: >-

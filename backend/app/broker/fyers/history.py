@@ -24,9 +24,10 @@ MAX_INTRADAY_DAYS = 100
 RESOLUTIONS = {"1m": "1", "5m": "5", "15m": "15", "1d": "1D"}
 
 
-# FYERS API v3 limits: 10 requests/second, 200/minute. Stay under both.
+# FYERS API v3 Prime limits (profile page, 2026-12-21): 10 requests/second, 500/minute, 5,00,000/day
+# (Standard: 5/s, 50/min). Stay under both; a rate-limit reply still waits and retries.
 PER_SECOND = 8
-PER_MINUTE = 180
+PER_MINUTE = 400
 RETRY_WAITS = (5.0, 20.0, 61.0)
 
 
