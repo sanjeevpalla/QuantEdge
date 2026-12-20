@@ -17,26 +17,30 @@ def cmd_gen_key(_: argparse.Namespace) -> None:
 
 
 def cmd_symbols(_: argparse.Namespace) -> None:
-    from sqlalchemy.dialects.postgresql import insert
+    from app.market_data.symbol_master import refresh
 
-    from app.broker.fyers import symbols
-    from app.db.models import InstrumentMasterSnapshot
+    for result in refresh(get_settings(), now_utc().astimezone(IST).date()):
+        print(json.dumps(result))
+
+
+def cmd_create_owner(args: argparse.Namespace) -> None:
+    import getpass
+
+    from app.auth.service import create_owner
     from app.db.session import session_scope
-    from app.market_data.instruments import upsert_instruments
 
-    settings = get_settings()
-    today = now_utc().astimezone(IST).date()
-    for segment in symbols.SEGMENT_URLS:
-        archived = symbols.download_and_archive(segment, settings.symbols_dir, today)
-        specs, total = symbols.parse_master(archived.content)
-        with session_scope() as db:
-            stats = upsert_instruments(db, specs, symbols.PROVIDER, today)
-            db.execute(insert(InstrumentMasterSnapshot).values(
-                provider=symbols.PROVIDER, segment=segment, snapshot_date=today, source_url=archived.source_url,
-                archive_path=str(archived.archive_path), sha256=archived.sha256, row_count=total,
-                relevant_rows=len(specs)).on_conflict_do_nothing())
-        print(json.dumps({"segment": segment, "rows": total, "nifty_banknifty_rows": len(specs),
-                          "archive": str(archived.archive_path), **stats}))
+    password = getpass.getpass("Password (min 12 characters): ")
+    if password != getpass.getpass("Repeat password: "):
+        sys.exit("Passwords do not match.")
+    with session_scope() as db:
+        create_owner(db, args.username, password, replace=args.replace)
+    if args.replace:
+        from redis import Redis
+
+        from app.auth.sessions import delete_all_sessions
+
+        delete_all_sessions(Redis.from_url(get_settings().redis_url))
+    print(f"Owner '{args.username}' created.")
 
 
 def cmd_login_url(_: argparse.Namespace) -> None:
@@ -72,7 +76,7 @@ def cmd_feasibility(args: argparse.Namespace) -> None:
     with session_scope() as db:
         token = active_token(db)
         if not token:
-            sys.exit("No active FYERS token. Log in first (GET /api/v1/broker/fyers/login or `login-url`).")
+            sys.exit("No active FYERS token. Connect FYERS from the dashboard (Settings) or use `login-url`.")
         client = FyersHistoryClient(settings.fyers_client_id, token, settings.data_dir / "logs" / "fyers")
         report = run(db, settings, client, args.spot_days, samples, args.max_option_requests)
     jpath, mpath = write_report(report, settings)
@@ -86,6 +90,10 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("gen-key", help="print a new TOKEN_ENCRYPTION_KEY").set_defaults(func=cmd_gen_key)
     sub.add_parser("symbols", help="download, archive and load the FYERS symbol master").set_defaults(
         func=cmd_symbols)
+    o = sub.add_parser("create-owner", help="create the dashboard owner account")
+    o.add_argument("--username", required=True)
+    o.add_argument("--replace", action="store_true", help="replace the existing owner and end all sessions")
+    o.set_defaults(func=cmd_create_owner)
     sub.add_parser("login-url", help="print the FYERS login URL").set_defaults(func=cmd_login_url)
     t = sub.add_parser("token", help="exchange an auth code for an access token")
     t.add_argument("--auth-code", required=True)

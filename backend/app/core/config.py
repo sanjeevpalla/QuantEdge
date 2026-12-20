@@ -15,8 +15,16 @@ class Settings(BaseSettings):
 
     fyers_client_id: str = ""
     fyers_secret_key: SecretStr = SecretStr("")
-    fyers_redirect_uri: str = "http://127.0.0.1:8000/api/v1/broker/fyers/callback"
+    fyers_redirect_uri: str = "http://localhost:8080/api/v1/integrations/fyers/callback"
+    dashboard_url: str = "http://localhost:8080"
     token_encryption_key: SecretStr = SecretStr("")
+
+    # Dashboard session (spec §17). Cookies are Secure only when served over HTTPS.
+    session_ttl_hours: int = 12
+    cookie_secure: bool = False
+    allowed_origins: list[str] = []  # default: the dashboard URL, on localhost and 127.0.0.1
+    login_max_failures: int = 5
+    login_lockout_minutes: int = 15
 
     app_timezone: str = "Asia/Kolkata"
     data_dir: Path = Field(default=Path("./data"))
@@ -24,6 +32,13 @@ class Settings(BaseSettings):
 
     # V1 is paper-only. There is deliberately no setting that enables live orders.
     mode: str = "PAPER"
+
+    @property
+    def cors_origins(self) -> list[str]:
+        if self.allowed_origins:
+            return self.allowed_origins
+        base = self.dashboard_url.rstrip("/")
+        return sorted({base, base.replace("localhost", "127.0.0.1"), base.replace("127.0.0.1", "localhost")})
 
     @property
     def raw_archive_dir(self) -> Path:

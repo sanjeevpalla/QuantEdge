@@ -1,0 +1,36 @@
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { AuthProvider, useAuth } from "./lib/auth";
+import { Layout } from "./components/Layout";
+import { Login } from "./pages/Login";
+import { ControlCenter } from "./pages/ControlCenter";
+import { Health } from "./pages/Health";
+import { Settings } from "./pages/Settings";
+import { Audit } from "./pages/Audit";
+import "./styles.css";
+
+function App() {
+  const { user, loading } = useAuth();
+  if (loading) return <p className="center muted">Loading…</p>;
+  if (!user) return <Login />;
+  return (
+    <Routes>
+      <Route element={<Layout />}>
+        <Route index element={<ControlCenter />} />
+        <Route path="health" element={<Health />} />
+        <Route path="settings" element={<Settings />} />
+        <Route path="audit" element={<Audit />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Route>
+    </Routes>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <BrowserRouter>
+      <AuthProvider><App /></AuthProvider>
+    </BrowserRouter>
+  </StrictMode>,
+);

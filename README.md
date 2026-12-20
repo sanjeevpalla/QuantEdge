@@ -6,7 +6,7 @@ Paper-only research and paper-trading platform for NIFTY and BANKNIFTY intraday 
 - Design: [docs/QuantEdge_HLD.md](docs/QuantEdge_HLD.md)
 - Strategy rules: [docs/STRATEGY_RULEBOOK.md](docs/STRATEGY_RULEBOOK.md) (v0.16.0)
 
-**Status: Phase 0 (data feasibility).** Database, symbol-master archive, FYERS login and coverage-aware history download are in place. Strategies, risk, backtesting, paper trading and the dashboard are not built yet.
+**Status: Phase 1 (foundation).** Dashboard login, versioned settings with an audit log, FYERS connection, system health, the worker and scheduler, symbol-master archive and coverage-aware history download are in place. Strategies, risk engine, backtesting, paper trading and charts are not built yet.
 
 ## Requirements
 
@@ -15,28 +15,50 @@ Windows 10/11 with Docker Desktop (WSL2 backend). Python, Node and PostgreSQL ru
 ## First run
 
 ```powershell
-copy .env.example .env          # then edit: database password, FYERS app ID and secret
-docker compose run --rm backend-api python -m app.cli gen-key   # paste into TOKEN_ENCRYPTION_KEY
+copy .env.example .env      # then edit: database password, FYERS app ID and secret
+docker compose run --rm backend-api python -m app.cli gen-key        # paste into TOKEN_ENCRYPTION_KEY
 docker compose up -d --build
 docker compose run --rm backend-api alembic upgrade head
+docker compose run --rm backend-api python -m app.cli create-owner --username <you>   # prompts for a password
 ```
 
-Health: http://127.0.0.1:8000/api/v1/health/ready
+Dashboard: http://localhost:8080 (or the `DASHBOARD_PORT` set in `.env`). All ports bind to 127.0.0.1; PostgreSQL and Redis are not published to the host.
 
-All ports bind to 127.0.0.1. PostgreSQL and Redis are not published to the host.
+If port 8080 is taken, set `DASHBOARD_PORT`, `DASHBOARD_URL` and `FYERS_REDIRECT_URI` in `.env` to the same new port.
 
-## Phase 0 commands
+## Services
+
+| Service | Role |
+|---|---|
+| `frontend` | React dashboard served by nginx; proxies `/api` to the backend |
+| `backend-api` | FastAPI on 127.0.0.1:8000 |
+| `worker` | Celery worker (symbol-master refresh, later backfills and backtests) |
+| `scheduler` | Celery beat: heartbeat every minute, symbol master at 08:30 IST on weekdays. Run exactly one. |
+| `postgres` | PostgreSQL 16 + TimescaleDB |
+| `redis` | Sessions, Celery broker, cache |
+
+## FYERS
+
+1. On your FYERS app, register the redirect URI shown on the dashboard's Settings page (`FYERS_REDIRECT_URI`).
+2. Settings → **Connect FYERS**. Tokens expire daily at 06:30 IST, so connect once each trading day.
+
+## Phase 0 data commands
 
 | Step | Command |
 |---|---|
-| Archive and load the FYERS symbol master (no login needed) | `docker compose run --rm backend-api python -m app.cli symbols` |
-| Log in to FYERS (daily; tokens expire 06:30 IST) | open http://127.0.0.1:8000/api/v1/broker/fyers/login |
-| Check login | http://127.0.0.1:8000/api/v1/broker/fyers/status |
-| Data feasibility report | `docker compose run --rm backend-api python -m app.cli feasibility --expiry NIFTY:2026-12-15:weekly --expiry BANKNIFTY:2026-11-25:monthly` |
-
-The FYERS app must have this redirect URI registered: `http://127.0.0.1:8000/api/v1/broker/fyers/callback`.
+| Archive and load the symbol master now (also runs daily at 08:30 IST) | `docker compose run --rm backend-api python -m app.cli symbols` |
+| Data feasibility report (needs FYERS connected) | `docker compose run --rm backend-api python -m app.cli feasibility --expiry NIFTY:2026-12-15:weekly --expiry BANKNIFTY:2026-11-25:monthly` |
 
 The feasibility run stores 30 days of 5-minute spot candles, then ATM ±1 strike CE and PE for each `--expiry`. It stops at `--max-option-requests` (default 6): FYERS Standard allows only 10 expired-contract intraday requests a day. Reports go to `data/reports/`.
+
+## Backups
+
+```powershell
+.\scripts\backup.ps1                                   # writes .\backups\quantedge_<timestamp>.dump
+.\scripts\restore.ps1 -File .\backups\quantedge_<timestamp>.dump
+```
+
+Backups never include `.env`. Keep a copy of `.env` somewhere safe: `TOKEN_ENCRYPTION_KEY` is needed to read stored broker tokens.
 
 ## Data on disk
 
@@ -47,10 +69,9 @@ The feasibility run stores 30 days of 5-minute spot candles, then ATM ±1 strike
 ## Development
 
 ```powershell
-cd backend
-uv sync
-uv run pytest
-uv run ruff check .
+cd backend; uv sync; uv run pytest; uv run ruff check .                 # unit tests
+docker compose --profile test run --rm --build backend-test             # all tests, incl. database
+cd frontend; npm install; npm run dev                                   # dashboard on :5173, API proxied
 ```
 
 ## Safe operations

@@ -1,0 +1,189 @@
+import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { api, ApiError, type FyersStatus, type SettingsOut } from "../lib/api";
+import { useApi } from "../lib/useApi";
+import { Status } from "../components/Status";
+
+const FYERS_MESSAGES: Record<string, string> = {
+  connected: "FYERS connected.",
+  expired_state: "The FYERS login took too long or was not started here. Try Connect again.",
+  exchange_failed: "FYERS rejected the login code. Check the app ID, secret and redirect URI.",
+  missing_code: "FYERS did not return a login code.",
+};
+
+type Num = Record<string, number>;
+
+function errorText(e: unknown): string {
+  if (e instanceof ApiError && Array.isArray(e.details)) {
+    return (e.details as { loc: unknown[]; msg: string }[]).map((d) => `${d.loc.slice(-1)}: ${d.msg}`).join("; ");
+  }
+  return (e as Error).message;
+}
+
+export function Settings() {
+  const settings = useApi<SettingsOut>("/settings");
+  const fyers = useApi<FyersStatus>("/integrations/fyers/status");
+  const [params, setParams] = useSearchParams();
+  const fyersMsg = params.get("fyers");
+
+  return (
+    <>
+      <h1>Settings {settings.data && <span className="muted small">version {settings.data.version}</span>}</h1>
+      {fyersMsg && (
+        <p className={fyersMsg === "connected" ? "notice" : "error"}>
+          {FYERS_MESSAGES[fyersMsg] ?? fyersMsg} <button className="link" onClick={() => setParams({})}>Dismiss</button>
+        </p>
+      )}
+      {settings.error && <p className="error">{settings.error}</p>}
+      {settings.data && (
+        <div className="grid">
+          <RiskCard data={settings.data} onSaved={settings.setData} />
+          <CapitalCard data={settings.data} onSaved={settings.setData} />
+          <AlertsCard data={settings.data} onSaved={settings.setData} />
+          <FixedCard />
+        </div>
+      )}
+      <FyersCard status={fyers.data} error={fyers.error} />
+    </>
+  );
+}
+
+function RiskCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: SettingsOut) => void }) {
+  const risk = data.config.risk as Num;
+  const [form, setForm] = useState<Num>(risk);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => setForm(risk), [risk]);
+  const capital = (data.config.capital as Num).initial_capital_inr;
+  const fields: [string, string, number, number, number][] = [
+    ["max_trades_per_day", "Trades per day (max 2)", 1, 2, 1],
+    ["max_risk_per_trade_pct", "Max loss per trade, % of capital (max 0.5)", 0.05, 0.5, 0.05],
+    ["max_daily_loss_pct", "Max loss per day, % of capital (max 1.0)", 0.05, 1, 0.05],
+    ["slippage_gap_buffer_pct_of_stop", "Gap buffer, % of stop distance (min 20)", 20, 100, 5],
+  ];
+  const changed = fields.some(([k]) => form[k] !== risk[k]);
+
+  async function save() {
+    const diff = fields.filter(([k]) => form[k] !== risk[k]).map(([k, label]) => `${label}: ${risk[k]} → ${form[k]}`);
+    if (!window.confirm(`Change risk limits?\n\n${diff.join("\n")}`)) return;
+    try {
+      const values = Object.fromEntries(fields.map(([k]) => [k, form[k]]));
+      onSaved(await api<SettingsOut>("/settings/risk", { method: "PUT", body: { values, confirm: true } }));
+      setError(null);
+    } catch (e) { setError(errorText(e)); }
+  }
+
+  return (
+    <section className="card">
+      <h2>Risk limits</h2>
+      <p className="muted small">Limits can be made stricter than the approved spec values, never looser.</p>
+      {fields.map(([k, label, min, max, step]) => (
+        <label key={k}>{label}
+          <input type="number" min={min} max={max} step={step} value={form[k]}
+                 onChange={(e) => setForm({ ...form, [k]: Number(e.target.value) })} />
+        </label>
+      ))}
+      <p className="muted small">
+        = ₹{(capital * form.max_risk_per_trade_pct / 100).toLocaleString("en-IN")} per trade,
+        ₹{(capital * form.max_daily_loss_pct / 100).toLocaleString("en-IN")} per day
+      </p>
+      {error && <p className="error">{error}</p>}
+      <button disabled={!changed} onClick={() => void save()}>Save risk limits</button>
+    </section>
+  );
+}
+
+function CapitalCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: SettingsOut) => void }) {
+  const current = (data.config.capital as Num).initial_capital_inr;
+  const [value, setValue] = useState(current);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => setValue(current), [current]);
+
+  async function save() {
+    if (!window.confirm(`Change capital from ₹${current.toLocaleString("en-IN")} to ₹${value.toLocaleString("en-IN")}? Rupee risk limits scale with it.`)) return;
+    try {
+      onSaved(await api<SettingsOut>("/settings/capital", { method: "PUT", body: { values: { initial_capital_inr: value }, confirm: true } }));
+      setError(null);
+    } catch (e) { setError(errorText(e)); }
+  }
+
+  return (
+    <section className="card">
+      <h2>Capital</h2>
+      <label>Paper capital (₹)
+        <input type="number" min={10000} step={10000} value={value} onChange={(e) => setValue(Number(e.target.value))} />
+      </label>
+      {error && <p className="error">{error}</p>}
+      <button disabled={value === current} onClick={() => void save()}>Save capital</button>
+    </section>
+  );
+}
+
+function AlertsCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: SettingsOut) => void }) {
+  const alerts = data.config.alerts as Record<string, boolean>;
+  const [error, setError] = useState<string | null>(null);
+
+  async function toggle(key: string) {
+    try {
+      onSaved(await api<SettingsOut>("/settings/alerts", { method: "PUT", body: { values: { [key]: !alerts[key] } } }));
+      setError(null);
+    } catch (e) { setError(errorText(e)); }
+  }
+
+  return (
+    <section className="card">
+      <h2>Alerts</h2>
+      <label className="check"><input type="checkbox" checked={alerts.telegram_enabled} onChange={() => void toggle("telegram_enabled")} /> Telegram alerts (connection arrives in Phase 6)</label>
+      <label className="check"><input type="checkbox" checked={alerts.dashboard_enabled} onChange={() => void toggle("dashboard_enabled")} /> Dashboard alerts</label>
+      {error && <p className="error">{error}</p>}
+    </section>
+  );
+}
+
+function FixedCard() {
+  return (
+    <section className="card">
+      <h2>Fixed in V1</h2>
+      <ul className="plain">
+        <li>Paper trading only; live orders cannot be enabled</li>
+        <li>No naked option selling; credit spreads only, sized by strike width</li>
+        <li>Long options sized by loss at the stop; a stop is required</li>
+        <li>Unrealised P&amp;L and estimated charges count toward risk</li>
+      </ul>
+    </section>
+  );
+}
+
+function FyersCard({ status, error }: { status: FyersStatus | null; error: string | null }) {
+  const [busy, setBusy] = useState(false);
+  const [connectError, setConnectError] = useState<string | null>(null);
+
+  async function connect() {
+    setBusy(true);
+    try {
+      const { login_url } = await api<{ login_url: string }>("/integrations/fyers/connect", { method: "POST" });
+      window.location.assign(login_url);
+    } catch (e) {
+      setConnectError(errorText(e));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card wide">
+      <h2>FYERS connection</h2>
+      {error && <p className="error">{error}</p>}
+      {status && (
+        <>
+          <p>
+            Status: <Status value={status.authenticated ? "connected" : "not connected"} />
+            {status.expires_at && <span className="muted"> · valid until {new Date(status.expires_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST</span>}
+          </p>
+          <p className="muted small">FYERS tokens expire every day at 06:30 IST. Register this redirect URI on your FYERS app: <code>{status.redirect_uri}</code></p>
+          {!status.configured && <p className="error">Set FYERS_CLIENT_ID and FYERS_SECRET_KEY in .env, then restart the stack.</p>}
+          {connectError && <p className="error">{connectError}</p>}
+          <button disabled={!status.configured || busy} onClick={() => void connect()}>{status.authenticated ? "Reconnect FYERS" : "Connect FYERS"}</button>
+        </>
+      )}
+    </section>
+  );
+}

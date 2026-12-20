@@ -1,5 +1,16 @@
 name: quantedge
 
+x-backend: &backend
+  build: { context: ./backend, target: runtime }
+  image: quantedge-backend:latest
+  restart: unless-stopped
+  env_file: .env
+  volumes:
+    - ./data:/data
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+
 services:
   postgres:
     image: timescale/timescaledb:2.17.2-pg16
@@ -15,7 +26,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
-    # Not published to the host: internal to the Compose network.
+    # Not published to the host: internal to the Compose network (spec §20.5).
 
   redis:
     image: redis:7.4-alpine
@@ -30,14 +41,7 @@ services:
       retries: 10
 
   backend-api:
-    build: ./backend
-    restart: unless-stopped
-    env_file: .env
-    depends_on:
-      postgres: { condition: service_healthy }
-      redis: { condition: service_healthy }
-    volumes:
-      - ./data:/data
+    <<: *backend
     ports:
       - "127.0.0.1:8000:8000"   # loopback only (spec §20.1)
     healthcheck:
@@ -45,6 +49,37 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
+
+  worker:
+    <<: *backend
+    command: ["celery", "-A", "app.worker.celery_app:celery", "worker", "--loglevel=INFO", "--concurrency=2"]
+    stop_grace_period: 60s   # let running tasks finish (graceful shutdown, spec §17)
+
+  scheduler:
+    <<: *backend
+    # Exactly one scheduler instance (spec §20). Do not scale this service.
+    command: ["celery", "-A", "app.worker.celery_app:celery", "beat", "--loglevel=INFO",
+              "--schedule=/tmp/celerybeat-schedule"]
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      backend-api: { condition: service_healthy }
+    ports:
+      - "127.0.0.1:${DASHBOARD_PORT:-8080}:80"   # dashboard: http://localhost:${DASHBOARD_PORT}
+
+  backend-test:
+    profiles: ["test"]
+    build: { context: ./backend, target: dev }
+    env_file: .env
+    environment:
+      TEST_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/quantedge_test
+      TEST_REDIS_URL: redis://redis:6379/15
+      DATA_DIR: /tmp/data
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
 
 volumes:
   pgdata:

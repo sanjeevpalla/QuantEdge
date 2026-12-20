@@ -15,10 +15,12 @@ dependencies = [
     "httpx>=0.28",
     "cryptography>=44",
     "fyers-apiv3>=3.1",
+    "argon2-cffi>=23.1",
+    "celery[redis]>=5.4",
 ]
 
 [dependency-groups]
-dev = ["pytest>=8.3", "ruff>=0.8"]
+dev = ["pytest>=8.3", "ruff>=0.8", "fakeredis>=2.26"]
 
 [build-system]
 requires = ["hatchling"]
@@ -29,6 +31,7 @@ packages = ["app"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["integration: needs PostgreSQL/TimescaleDB and Redis (run in Docker)"]
 
 [tool.ruff]
 line-length = 120
@@ -39,3 +42,6 @@ select = ["E", "F", "I", "B", "UP"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/test_symbols.py" = ["E501"]  # verbatim symbol-master rows
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.params.Depends"]

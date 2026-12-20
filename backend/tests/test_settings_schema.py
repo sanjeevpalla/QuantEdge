@@ -1,0 +1,45 @@
+import pytest
+from pydantic import ValidationError
+
+from app.settings.schema import AppConfig
+
+
+def test_defaults_match_spec():
+    c = AppConfig()
+    assert (c.risk.max_trades_per_day, c.risk.max_risk_per_trade_pct, c.risk.max_daily_loss_pct) == (2, 0.5, 1.0)
+    assert c.risk_amounts_inr() == {"max_risk_per_trade_inr": 500.0, "max_daily_loss_inr": 1000.0}
+    assert c.app.mode == "PAPER" and c.execution.live_orders_enabled is False
+
+
+@pytest.mark.parametrize("risk", [
+    {"max_trades_per_day": 3},
+    {"max_risk_per_trade_pct": 0.6},
+    {"max_daily_loss_pct": 1.5},
+    {"slippage_gap_buffer_pct_of_stop": 10},
+    {"block_naked_option_selling": False},
+    {"allow_scale_in": True},
+    {"max_risk_per_trade_pct": 0.5, "max_daily_loss_pct": 0.4},
+])
+def test_risk_cannot_be_loosened(risk):
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"risk": risk})
+
+
+def test_risk_can_be_tightened():
+    c = AppConfig.model_validate({"risk": {"max_trades_per_day": 1, "max_risk_per_trade_pct": 0.25,
+                                           "slippage_gap_buffer_pct_of_stop": 30}})
+    assert c.risk_amounts_inr()["max_risk_per_trade_inr"] == 250.0
+
+
+@pytest.mark.parametrize("cfg", [
+    {"execution": {"live_orders_enabled": True}},
+    {"app": {"mode": "LIVE"}},
+    {"market": {"square_off_time": "15:29"}},
+    {"market": {"underlyings": ["NIFTY", "NIFTY"]}},
+    {"market": {"underlyings": ["FINNIFTY"]}},
+    {"unknown_section": {}},
+    {"risk": {"unknown_field": 1}},
+])
+def test_invalid_configs_rejected(cfg):
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate(cfg)
