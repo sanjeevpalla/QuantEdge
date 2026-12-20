@@ -1,0 +1,1080 @@
+# NIFTY & BANKNIFTY Intraday Options Trading Platform
+## Product, Architecture and Implementation Specification
+
+**Document version:** 1.3  
+**Status:** Implementation baseline for Claude  
+**V1 deployment target:** Local Windows development machine using Docker Desktop  
+**Primary broker/API:** FYERS API v3  
+**Initial capital assumption:** INR 100,000  
+**Execution mode in V1:** Backtest, live paper trading and alerts only. No live order placement.
+
+### Change log
+
+| Version | Change |
+|---|---|
+| 1.3 | Historical data storage (§16.1): `data_coverage` records what was downloaded per provider, contract and trading day so backfills never re-request data already held; `data_reconciliations` records which provider is canonical for each contract-day and how sources were compared; candles keep one row per provider; TimescaleDB chunking, compression and retention policies; raw provider responses archived under `./data/raw`. Config block `data:` (§21) and tests (§18) added. |
+| 1.2 | Long-option risk is now stop-based: the ₹500 per-trade cap is the loss at the stop, not the premium paid. The premium outlay is checked against capital as a separate limit. Added slippage/gap buffer (user-approved default: 20% of the stop distance), stop-overrun tracking and reporting (§3.1, §11.1, §11.2, §12.2, §13, §18). Credit-spread risk stays width-based (user decision, §22 item 9); spreads may not use a stop-based model. Removed the VPS reference from §22 (V1 is local-only). Added §7.3.1: survey of expired-option data providers and the V1 provider decision (FYERS Prime primary, ICICI Breeze secondary, Dhan rolling fallback) with a `HistoricalOptionsDataAdapter` interface. |
+| 1.1 | Implementation baseline. |
+
+---
+
+## 1. Instructions to the implementation agent (Claude)
+
+Build the application described in this document as a maintainable, testable trading research and paper-trading platform. Treat this document as the implementation contract.
+
+1. Implement in small, working increments. Do not generate the entire application as one untested code dump.
+2. Before implementing a strategy, create a rulebook entry with: source-derived rule, exact candle/level conditions, entry trigger, invalidation/stop, target, session restrictions, and unresolved interpretation questions.
+3. Do not invent missing strategy rules. Any visual/discretionary term in the source book (for example, “big candle”, “near CPR”, “strong resistance”, “small consolidation”, “good room to move”) must be represented as a named, configurable parameter or left disabled pending user approval.
+4. The same strategy implementation and configuration must be used by historical backtesting and live paper trading. Avoid separate duplicated implementations.
+5. All timestamps must be timezone-aware and stored in UTC. Exchange session calculations must use `Asia/Kolkata` and an exchange calendar.
+6. No look-ahead bias. A signal based on a 5-minute candle may only be emitted after that candle has closed and the data has been finalized.
+7. Do not fabricate missing historical option prices. A spot-only backtest is a signal study, not an options P&L backtest.
+8. Do not place, modify or cancel real orders in V1. Do not expose a live-execution button or enable a hidden execution path.
+9. Keep FYERS credentials on the backend. Never put app secrets, access tokens, bot tokens or database credentials in frontend code, logs, Git, or API responses.
+10. Add unit tests, integration tests, deterministic replay tests and a clear README as each module is implemented.
+11. Use current official FYERS API documentation and SDK versions at implementation time. Do not assume endpoint payloads or symbol formats from old examples; isolate them in the broker adapter.
+12. If an external API capability, data entitlement, symbol, expiry, or historical data range cannot be verified, surface a clear unsupported/data-gap state rather than silently substituting data.
+
+## 2. Product overview
+
+Build a web-based platform for research, backtesting and paper trading of NIFTY 50 and BANKNIFTY index options. Signals are detected from the **5-minute spot/index chart**, following the uploaded book. The options engine then selects an option contract or defined-risk option structure and simulates its premium behaviour.
+
+### 2.1 Goals
+
+- Implement all 15 price-action/pivot strategies described in the user's uploaded book.
+- Monitor NIFTY 50 and BANKNIFTY together for context and confirmation.
+- Detect signals from completed 5-minute underlying index candles, not option candles.
+- Support directional option buying and option-selling strategies.
+- Backtest signals and option trades using historical data with realistic costs and execution assumptions.
+- Paper trade using live FYERS market data without submitting real orders.
+- Send confirmed trade-setup alerts through Telegram and show them on a web dashboard.
+- Enforce strict daily trade-count and monetary risk limits.
+- Maintain a complete, auditable signal and paper-trade journal.
+
+### 2.2 Explicit non-goals for V1
+
+- No real order placement, modification, cancellation or automated exit through FYERS.
+- No stock options, futures, commodities, currencies or non-NSE instruments.
+- No ML-generated or LLM-generated trading signals.
+- No automatic alteration of source-book rules by an AI model.
+- No guarantee of profitability or trade execution at displayed prices.
+- No multi-user SaaS/multi-tenant architecture; build for one account/user initially.
+
+### 2.3 Supported instruments and expiry handling
+
+- Underlyings: `NIFTY 50` and `BANKNIFTY` index.
+- Options: CE and PE contracts listed on NSE.
+- Resolve actual available expiries, strikes, lot sizes, tick sizes and trading symbols from the current FYERS/NSE instrument or symbol master. Do not hardcode lot size, strike interval or expiry weekday.
+- The initial product preference is weekly expiry where the exchange lists it. The contract master is the source of truth: if a weekly contract is not listed for an underlying, select the next valid listed expiry according to configuration (normally the nearest monthly expiry).
+- BANKNIFTY weekly contracts must not be assumed to exist. The system must discover eligible expiries dynamically and explain the selected expiry in each setup.
+- Do not carry an intraday paper position beyond the configured square-off time. Default: square-off simulation at 15:20 IST, configurable; confirm against exchange session/holiday calendar.
+
+## 3. User requirements and fixed configuration
+
+| Setting | V1 value |
+|---|---:|
+| Broker | FYERS |
+| Broker API | FYERS API v3 |
+| Starting capital | ₹1,00,000 |
+| Underlyings | NIFTY 50, BANKNIFTY |
+| Signal timeframe | 5-minute spot/index candles |
+| Strategies | All 15 book strategies |
+| Option direction | Buying and selling |
+| Maximum opened trades per day | 2 |
+| Maximum risk per trade | 0.5% of start-of-day capital/equity |
+| Maximum daily risk/loss | 1.0% of start-of-day capital/equity |
+| Initial rupee risk/trade | ₹500 at ₹1,00,000 capital |
+| Initial daily loss limit | ₹1,000 at ₹1,00,000 capital |
+| Backtesting | Required |
+| Live paper trading | Required |
+| Alerts | Telegram + web dashboard |
+| Live execution | Disabled in V1 |
+
+### 3.1 Risk calculation
+
+At the initial ₹1,00,000 capital:
+
+- `max_risk_per_trade = 100000 * 0.005 = ₹500`
+- `max_daily_loss = 100000 * 0.01 = ₹1,000`
+- `max_trades_per_day = 2`
+
+Risk is calculated in INR for the entire position, including all legs, quantity, estimated brokerage, taxes, bid/ask spread and slippage. Position size must be rounded down to valid lot multiples. If even one lot exceeds the remaining risk budget, reject the setup; do not round risk upward.
+
+**Risk versus capital.** For a long option, the per-trade risk is the planned loss if the stop is hit, not the premium paid. The premium paid is capital deployed. Example: one lot bought at a premium of ₹100 deploys ₹100 × lot size of capital, but if the option stop is set so that the loss at the stop (plus costs and slippage buffer) is ₹500, the trade uses ₹500 of risk budget. Capital deployed is checked separately against available capital (§11.1). For defined-risk credit spreads, risk remains the structure's maximum loss (§3.2, §11.2).
+
+**Stop overrun.** A stop-based risk figure is a plan, not a guarantee. A gap, fast move or illiquid quote can fill a stop beyond its level, so a realised loss can exceed ₹500. The system must include a configurable slippage/gap buffer in the risk figure, record every stop overrun (planned vs realised loss), and count realised losses in full toward the daily loss limit.
+
+Daily loss accounting must include realized P&L, unrealized P&L and estimated charges for the current trading day. Once daily loss reaches the configured limit, block all new trades and mark the system `DAILY_RISK_LOCKED`. Do not reset this lock until the next valid trading session.
+
+Each opened position counts as one trade. No scale-ins or averaging down in V1. A closed trade followed by a re-entry counts as another trade. Maximum two opened positions per trading day across both indices combined.
+
+The risk budget is shared across NIFTY and BANKNIFTY. If the first trade loses ₹700, no more than ₹300 daily loss capacity remains for any second trade. A second trade must also independently pass the per-trade ₹500 cap.
+
+### 3.2 Option-selling safety requirement
+
+A naked short option can have very large or theoretically unlimited loss. Therefore V1 option-selling support must use **defined-risk structures** (for example, a credit vertical spread with a protective long wing) unless the user explicitly approves a different risk model after a separate review. The risk engine must calculate the spread's maximum possible loss from strike width, net credit, quantity and costs. Reject any structure whose maximum loss exceeds the remaining per-trade or daily risk budget. Never treat the stop-loss order as a guarantee that a naked short position cannot exceed the budget.
+
+Option buying is supported as long CE/PE positions. Direction mapping:
+
+| Underlying signal | Buying mode | Selling mode (defined risk) |
+|---|---|---|
+| Bullish | Buy CE | Bull put credit spread (short PE + lower-strike protective long PE) |
+| Bearish | Buy PE | Bear call credit spread (short CE + higher-strike protective long CE) |
+
+The selected structure, legs, expiry, strikes, quantities, maximum loss, max profit, breakeven and margin estimate must be visible in the trade setup.
+
+## 4. Source strategy rules and chart preparation
+
+### 4.1 Source-of-truth policy
+
+The user's uploaded PDF, **Price Action Day Trading for Nifty & BankNifty.pdf**, is the source for the 15 strategy names, directional bias and chart-preparation concepts. The book states that the patterns use a 5-minute timeframe and spot charts. It cautions that no pattern is guaranteed, a stop-loss is mandatory, and paper trading is recommended. These statements must be visible in the product's strategy documentation and risk disclaimer.
+
+The source book is copyrighted. Implement the user's requested rules internally; do not redistribute the PDF or reproduce long passages from it in the application.
+
+### 4.2 Daily market preparation/context
+
+Before the session, calculate and display the following for both indices:
+
+- Previous Day High (PDH) and Previous Day Low (PDL).
+- Previous-day turning points/support/resistance.
+- Relevant prior supply and demand zones (book references 30-minute context for these zones).
+- Important prior daily swing highs and lows.
+- Unfilled gaps from prior sessions.
+- Current-day high and low, updated intraday.
+- Daily CPR and pivot levels (P, TC, BC, R1/R2/R3, S1/S2/S3 as defined by the chosen pivot formula).
+- Weekly/monthly pivots if the strategy/rulebook uses them.
+- Virgin CPR zones from previous sessions.
+- NIFTY/BANKNIFTY relative context: whether the other index is at a major resistance/support/CPR barrier or confirms the direction.
+
+The exact pivot formulas, CPR width classification and virgin-CPR eligibility must be unit-tested and documented. Do not infer missing definitions. Provide a settings page for approved formula/threshold selection.
+
+### 4.3 Strategy catalogue
+
+The book lists these 15 patterns (printed pages 38–39):
+
+| ID | Strategy | Source-described direction | Main reference |
+|---|---|---|---|
+| S01 | OD — Open Drive | Bullish / bearish | First 5-minute candle, PDH/PDL |
+| S02 | ODR — Open Drive Rejection | Bearish | First candle, PDH |
+| S03 | PPT — Pivot Pressure Trade | Bullish / bearish | First candle, CPR |
+| S04 | Evening Star | Bearish | PDH |
+| S05 | Morning Star | Bullish | PDL |
+| S06 | Virgin CPR Reversal | Bullish / bearish | Virgin CPR |
+| S07 | RCR — Red Candle Retracement | Bearish | Day's first bearish candle |
+| S08 | GCR — Green Candle Retracement | Bullish | Day's first bullish candle |
+| S09 | Gap Up Rejection | Bearish | Gap-up opening |
+| S10 | Gap Down Rejection | Bullish | Gap-down opening |
+| S11 | M Pattern Reversal | Bearish | Current-day high |
+| S12 | W Pattern Reversal | Bullish | Current-day low |
+| S13 | CPRBO — CPR Breakout | Bullish / bearish | CPR |
+| S14 | RCBO — Red Candle Breakout | Bullish | Day's first bearish candle |
+| S15 | GCBO — Green Candle Breakout | Bearish | Day's first bullish candle |
+
+### 4.4 Rulebook requirements for every strategy
+
+Each strategy must have a versioned YAML/JSON configuration and a human-readable rule page with these fields:
+
+- `strategy_id`, `name`, `version`, `enabled`, `source_page_range`.
+- `direction`: bullish, bearish, or both.
+- `required_market_context` and `required_levels`.
+- Exact setup candle conditions and confirmation conditions.
+- Entry trigger and earliest possible signal time.
+- Invalidation condition and spot stop level.
+- Target rule (source target, 2R, CPR, PDH/PDL or other specified level).
+- NIFTY/BANKNIFTY cross-index filter.
+- Session/time-of-day notes from the book.
+- Configurable thresholds for any qualitative term.
+- Rule provenance: `SOURCE_EXPLICIT`, `USER_APPROVED_PARAMETER`, or `NOT_FORMALIZED`.
+- Unit tests and representative chart fixtures.
+
+A strategy with unresolved required conditions must be marked `NOT_READY` and must not generate production paper alerts. It may be used in a research-only mode with a visible warning.
+
+### 4.5 Explicitly known source details (do not extrapolate beyond these)
+
+- **OD:** The first 5-minute candle is bullish and closes above PDH, or bearish and closes below PDL. It may open outside or inside the prior range. The source prefers a pin/bullish/bearish candle and says there must be room before the next major resistance/support. Targets include next pivot/support/resistance or 2R; stops are around PDH/PDL, entry candle or pivot, depending on direction.
+- **ODR:** Gap-up bullish first candle faces resistance above; bearish trigger is a break of the first candle low. Source describes short entry after that break and stop above the relevant resistance/weekly pivot. Source notes it is applicable above PDH.
+- **PPT:** First candle must be bullish/bearish, engulf one side of CPR and close on the other side. Check NIFTY and BANKNIFTY context. Source target is PDH/PDL or 2R.
+- **Evening Star:** Gap-up opening; first candle bearish, or first candle doji followed by bearish candle. Short when a candle closes below PDH; that close-below-PDH candle is the entry candle. Source target: current-day CPR or 2R.
+- **Morning Star:** Opposite context to Evening Star: gap-down opening and first candle bullish, or first candle doji followed by bullish candle. Full trigger/stop/target details must be extracted and approved from the relevant source pages before enabling.
+- **Virgin CPR reversal:** A CPR not entered by the previous session's price is described as virgin CPR. Source says newer virgin CPRs (roughly last 5–6 days) are more effective than older levels and price should show bullish/bearish confirmation at the level; do not enter solely because price touches it. The exact bullish/bearish triggers must be formalized from the source pages.
+- **RCR/GCR:** Based on the day's first bearish/first bullish candle respectively. Exact retracement definition and entry/stop conditions must be formalized from source pages before enabling.
+- **Gap Up/Gap Down Rejection:** Bearish/bullish respectively. Exact gap definition, gap-fill trigger and stop conditions must be formalized from source pages before enabling.
+- **M/W reversal:** Bearish/bullish respectively, based on current-day high/low. Exact swing/pattern confirmation and trigger must be formalized from source pages before enabling.
+- **CPRBO:** Breakout either side of CPR. Source prefers a small consolidation inside CPR before breakout; average-to-slightly-wide CPR is described as more favourable than very narrow or very wide CPR; simultaneous NIFTY/BANKNIFTY CPRBO is a stronger context. Exact numeric width bands and consolidation definition need user approval.
+- **RCBO:** Bullish breakout of the day's first bearish candle high. Source describes a big first red candle and breakout candle entry; stop below entry candle. Avoid when breakout is at CPR; cross-index resistance is a filter.
+- **GCBO:** Bearish counterpart using the day's first bullish candle low; source describes a reversal and breakdown trigger, with stop above the relevant resistance/R1 in the illustrated setup. Exact conditions must be formalized from source pages before enabling.
+
+**Important:** The above list is not permission to guess missing details. Claude must inspect the exact PDF pages for each strategy and create the complete rulebook. If exact interpretation still depends on chart reading, expose the threshold/choice in configuration and request user approval before marking the strategy `READY`.
+
+## 5. Architecture overview
+
+Use a **modular monolith** for V1. Keep clear domain boundaries and interfaces so services can be split later if required. Do not begin with microservices; they add deployment and operational complexity without helping this single-user V1.
+
+```mermaid
+flowchart TB
+  FY[ FYERS API v3 ] --> AD[Broker Adapter]
+  AD --> MD[Market Data Ingestion]
+  MD --> BUS[Redis Streams / Event Bus]
+  MD --> DB[(PostgreSQL + TimescaleDB)]
+  BUS --> BAR[5m Candle Builder]
+  BAR --> CTX[Market Context Engine]
+  CTX --> STR[15 Strategy Modules]
+  STR --> SIG[Signal Lifecycle Manager]
+  SIG --> OPT[Options Selection & Payoff Engine]
+  OPT --> RISK[Risk & Position Sizing Engine]
+  RISK --> PT[Paper Trading Simulator]
+  RISK --> ALT[Alert Service]
+  PT --> DB
+  SIG --> DB
+  ALT --> TG[Telegram Bot]
+  API[FastAPI Backend] <--> DB
+  API <--> BUS
+  WEB[React Dashboard] <--> API
+  API --> AUTH[Authentication & Settings]
+```
+
+### 5.1 Core components
+
+1. **FYERS adapter:** OAuth/session lifecycle, symbol master, historical candles, quotes, data WebSocket and (future-only interface) order/account endpoints. V1 must not call transaction/order endpoints.
+2. **Market-data ingestion:** Subscribe to underlying indices and selected option contracts; normalize tick messages; persist raw/normalized data; detect feed gaps and stale prices.
+3. **Candle builder:** Build 5-minute OHLCV candles from live updates or use FYERS historical 5-minute candles for historical/recovery data. Emit only finalized candles.
+4. **Market context engine:** PDH/PDL, CPR, pivots, swing levels, gaps, virgin CPR, current-day range and cross-index context.
+5. **Strategy engine:** Fifteen isolated strategy modules sharing a common interface.
+6. **Signal lifecycle manager:** Candidate → confirmed → options-mapped → risk-approved → paper-open → closed/invalidated/expired. Deduplicate signals.
+7. **Options engine:** Contract discovery, expiry/strike selection, option type, spread construction, liquidity checks, premium calculations, payoff and margin estimates.
+8. **Risk engine:** Enforce daily max trades, per-trade risk and daily loss limits before any paper trade is opened.
+9. **Backtesting engine:** Event-driven historical replay, option contract simulation, costs, slippage, fills and performance metrics.
+10. **Paper broker:** Simulate fills and exits using live option quotes without placing actual orders.
+11. **Alerts:** Telegram and in-app alerts with deduplication and delivery status.
+12. **Dashboard/API:** Controls, charts, strategy monitor, alerts, paper positions, backtests, journal and settings.
+13. **Scheduler/operations:** Pre-market preparation, token/contract master refresh, session calendar, end-of-day reconciliation and health checks.
+
+## 6. Recommended technology stack
+
+| Layer | Technology | Purpose |
+|---|---|---|
+| Language | Python 3.12+ | Backend, strategy logic, data processing |
+| API | FastAPI + Pydantic v2 | REST API, validation, OpenAPI |
+| ASGI server | Uvicorn | API runtime |
+| Broker SDK | Current official `fyers-apiv3` Python SDK, behind adapter | FYERS REST and WebSocket integration |
+| Data processing | Pandas, NumPy | OHLCV, indicators and research |
+| Validation/config | Pydantic Settings + YAML | Typed settings and strategy configs |
+| Database | PostgreSQL 16+ | Users/settings/signals/trades/backtests/audit |
+| Time-series | TimescaleDB extension | Candles and tick/quote history hypertables |
+| Cache/event bus | Redis 7+ | Live state, pub/sub or Streams, locks, deduplication |
+| Background jobs | Celery + Redis | Scheduled tasks, data backfills, reports, alerts |
+| Frontend | React + TypeScript + Vite | Dashboard SPA |
+| UI | Tailwind CSS + shadcn/ui | Consistent responsive interface |
+| Charts | TradingView Lightweight Charts | Candlestick/levels/markers |
+| Client data | TanStack Query | API caching and polling |
+| Telegram | Telegram Bot HTTP API | Notifications |
+| Testing | pytest, pytest-asyncio, httpx, Hypothesis | Unit/integration/property tests |
+| Frontend tests | Vitest + Playwright | UI and end-to-end tests |
+| Containers | Docker Desktop + Docker Compose v2 | Local Windows deployment for V1 |
+| Observability | structlog; optional Prometheus/Grafana profile | Local logs and operational metrics |
+| Error tracking | Sentry (optional) | Exception reporting |
+| CI | GitHub Actions | Lint, test, build and dependency checks |
+
+Pin dependency versions in lockfiles. Avoid adding a second task queue or multiple overlapping state-management libraries.
+
+### 6.1 Suggested repository layout
+
+```text
+fyers-options-platform/
+├── backend/
+│   ├── app/
+│   │   ├── main.py
+│   │   ├── api/                 # REST routes and websocket endpoints
+│   │   ├── core/                # config, logging, security, clock
+│   │   ├── broker/
+│   │   │   ├── interfaces.py
+│   │   │   └── fyers/           # auth, client, history, quotes, sockets, symbols
+│   │   ├── market_data/         # ingestion, normalization, candle builder
+│   │   ├── market_context/      # pivots, CPR, PDH/PDL, gaps, swing levels
+│   │   ├── strategies/
+│   │   │   ├── base.py
+│   │   │   ├── rulebook/        # versioned YAML strategy configs
+│   │   │   └── s01_od.py ... s15_gcbo.py
+│   │   ├── signals/             # detection, lifecycle, deduplication
+│   │   ├── options/             # chain, selection, spreads, payoff, liquidity
+│   │   ├── risk/                # limits, sizing, exposure, lockout
+│   │   ├── backtesting/         # replay, fills, costs, metrics, reports
+│   │   ├── paper_trading/       # simulated broker, orders, positions
+│   │   ├── alerts/              # Telegram, in-app notifications
+│   │   ├── services/            # scheduler, calendar, health checks
+│   │   ├── db/                  # models, repositories, migrations
+│   │   └── schemas/             # API DTOs
+│   ├── tests/
+│   ├── alembic/
+│   └── pyproject.toml
+├── frontend/
+│   ├── src/
+│   │   ├── app/
+│   │   ├── components/
+│   │   ├── features/            # dashboard, strategies, backtests, paper, alerts
+│   │   ├── hooks/
+│   │   ├── lib/
+│   │   └── types/
+│   └── package.json
+├── infra/
+│   ├── docker/
+│   ├── prometheus/              # optional local observability profile
+│   └── grafana/                 # optional local observability profile
+├── docs/
+│   ├── STRATEGY_RULEBOOK.md
+│   ├── API_CONTRACTS.md
+│   ├── DATA_DICTIONARY.md
+│   └── OPERATIONS_RUNBOOK.md
+├── scripts/
+├── docker-compose.yml
+├── .env.example
+├── README.md
+└── CLAUDE.md
+```
+
+## 7. FYERS integration requirements
+
+Use FYERS API v3 official documentation as the contract. FYERS API plans, endpoint behaviour, SDKs, permissions and rate limits can change; confirm these in the live docs during implementation.
+
+### 7.1 Authentication and secrets
+
+- Create/configure a FYERS API application with required market-data permissions.
+- Implement the documented authorization-code/login flow using the current SDK.
+- Store app ID, secret and access token only in backend environment/secrets storage.
+- Access tokens may expire daily; detect expiry, stop trading analysis that depends on live data, and show `AUTH_REQUIRED` until re-authenticated.
+- Never print tokens in logs or return them to the browser.
+- Add an authenticated settings screen that shows connection status and token validity without revealing credentials.
+
+### 7.2 Market data
+
+- Use FYERS Data WebSocket for live index/option updates; do not poll REST quotes continuously for live ticks.
+- Use REST history for historical candle retrieval and recovery/backfill.
+- Subscribe to the exact FYERS symbol format from the current symbol master.
+- Handle reconnects, resubscriptions, duplicate/out-of-order ticks, missing updates and stale feed detection.
+- Validate every symbol response individually; one invalid symbol must not silently invalidate the entire watchlist.
+- Store the raw provider timestamp and normalized UTC timestamp.
+
+### 7.3 History and options data constraints
+
+- The FYERS History API provides OHLCV candle arrays and supports intraday resolutions including 5-minute candles; requests have date-range limits and must be paginated/chunked as documented.
+- Historical options P&L requires historical data for the actual expired option contracts. The current FYERS documentation distinguishes Standard and Prime entitlements; Standard currently documents limited expired F&O history and a low daily limit for expired intraday requests, while Prime advertises broader expired F&O access. Confirm the user's actual entitlement before promising backtest coverage.
+- Before coding the backtest, run a data feasibility spike: fetch a sample of NIFTY and BANKNIFTY spot candles plus several expired CE/PE contracts across multiple dates and expiries. Record coverage, resolution, missing bars, OI availability and API restrictions.
+- If required historical option candles are unavailable or insufficient, support an external licensed historical-options-data adapter. Do not synthesize old option premiums from spot movement and delta and label it actual P&L.
+- Archive the symbol/instrument master daily. Persist exchange, symbol, token/id, expiry, strike, option type, lot size, tick size and effective date. Use a stable internal contract ID; never rely on a reusable provider token alone as a permanent contract identity.
+
+### 7.3.1 Historical options data providers (survey as of 2026-12-20)
+
+Survey of Indian broker APIs for intraday history of **expired** NIFTY/BANKNIFTY option contracts. Based on public documentation and developer-forum reports; every entry must be re-verified with a live account during the Phase 0 spike.
+
+| Provider | Expired option intraday data | Depth | Access | Known issues |
+|---|---|---|---|---|
+| FYERS (primary broker) | Yes, per contract | Prime: 7+ years daily, intraday under Prime rate limits. Standard: daily back to 2024, intraday limited to 10 requests/day | Prime subscription | Prime users report missing NIFTY history before expiry-day changes and missing whole days |
+| ICICI Direct Breeze | Yes, by symbol + strike + expiry; 1-minute (1-second claimed); includes OI | About 3 years per FAQ (SDK page claims 10) | Free with an ICICI Direct account | Reported as fairly consistent |
+| Upstox | Yes, Expired Instruments API | Not clearly documented | Upstox Plus plan | Reports of empty candles, 400 errors and missing weekly NIFTY expiries |
+| Dhan | Partial: rolling series by moneyness (index options up to ATM±10), not fixed contracts | 5 years, 1-minute, with IV, OI and spot | Dhan account | Fixed-strike series must be reconstructed; only valid while the strike stays inside the band |
+| Zerodha Kite Connect | No (expired futures only, via continuous data) | — | — | — |
+| Angel One SmartAPI | No | — | — | — |
+| NSE F&O bhavcopy | Daily OHLC only | Many years | Free | Not usable for 5-minute backtests; use for cross-checks |
+| Licensed vendors (e.g. TrueData, MoneyTicks, Expiry Data) | 1-minute datasets / APIs advertised | Varies | Paid | Coverage and licensing unverified; confirm directly |
+
+**Provider decision for V1**
+
+1. **Primary:** FYERS Prime expired F&O data, subject to the Phase 0 coverage spike. FYERS Standard is not sufficient (10 intraday requests/day).
+2. **Secondary / cross-check:** ICICI Direct Breeze, implemented as a `HistoricalOptionsDataAdapter`. Used to fill FYERS gaps and to cross-validate candles on overlapping dates.
+3. **Fallback:** Dhan rolling options data, only for ATM-near strategies, with fixed-strike reconstruction from the rolling series plus spot, labelled `RECONSTRUCTED_FROM_ROLLING` in every report.
+4. Every backtest trade records which provider supplied each leg's candles. Data from different providers must not be mixed within one contract-day without a recorded reconciliation.
+
+```python
+class HistoricalOptionsDataAdapter(Protocol):
+    provider: str
+    async def list_expired_contracts(self, underlying: str, expiry: date) -> list[Instrument]: ...
+    async def get_contract_history(self, contract: Instrument, timeframe: str,
+                                   start: datetime, end: datetime) -> list[Candle]: ...
+    async def coverage(self, underlying: str, start: date, end: date) -> CoverageReport: ...
+```
+
+Sources: [FYERS expired F&O data](https://fyers.in/api-docs/v3/api/market-data/expired-fo-data/get-expired-fo-data/), [FYERS plans and limits](https://fyers.in/api-docs/v3/getting-started/plans-and-limits/), [FYERS community: Prime gaps](https://fyers.in/community/t/expired-f-o-data-api-nifty-history-missing-before-expiry-date-changes-whole-days-missing-prime/25531), [ICICI Breeze FAQ](https://icicidirect.com/faqs/f-and-o/what-is-trading-apis), [Breeze SDK](https://github.com/Idirect-Tech/Breeze-Python-SDK), [Upstox expired candles](https://upstox.com/developer/api-documentation/get-expired-historical-candle-data), [Dhan expired options data](https://dhanhq.co/docs/v2/expired-options-data/), [Zerodha support](https://support.zerodha.com/category/trading-and-markets/charts-and-orders/charts/articles/historical-data-for-expired-f-o-contract), [Angel One SmartAPI forum](https://smartapi.angelone.in/smartapi/forum/post/5312).
+
+### 7.4 API rate limits
+
+Implement a central token-bucket/rate-limit service per FYERS API category and configured plan. Handle HTTP 429 and provider retry headers; use exponential backoff with jitter for retryable errors. Do not retry invalid requests indefinitely. Keep a safety margin below published limits.
+
+### 7.5 V1 broker adapter interface
+
+```python
+class BrokerDataAdapter(Protocol):
+    async def authenticate(self) -> BrokerSession: ...
+    async def get_profile(self) -> BrokerProfile: ...
+    async def get_symbol_master(self) -> list[Instrument]: ...
+    async def get_history(self, request: HistoryRequest) -> list[Candle]: ...
+    async def get_quotes(self, symbols: list[str]) -> list[Quote]: ...
+    async def stream_market_data(self, symbols: list[str]) -> AsyncIterator[Tick]: ...
+```
+
+No `place_order`, `modify_order` or `cancel_order` implementation is permitted in the V1 runtime. If an interface stub is needed for future architecture, it must raise `NotImplementedError` and be unreachable from the API/UI.
+
+## 8. Market data and candle processing
+
+### 8.1 Canonical candle model
+
+```json
+{
+  "instrument_id": "NSE:NIFTY50-INDEX",
+  "timeframe": "5m",
+  "timestamp": "2026-12-19T03:45:00Z",
+  "open": 0.0,
+  "high": 0.0,
+  "low": 0.0,
+  "close": 0.0,
+  "volume": 0,
+  "source": "FYERS",
+  "is_final": true
+}
+```
+
+Prices above are schema examples, not market values. Define candle timestamp semantics consistently (bar start time in UTC). Do not mix provider candle-start and candle-end timestamps.
+
+### 8.2 Candle finalization
+
+- Exchange session and 5-minute boundaries use Asia/Kolkata.
+- A bar is eligible for strategy evaluation only after its end time and after a configurable finalization grace period.
+- Historical and live bars must produce identical canonical OHLCV values when data coverage permits.
+- If a bar is incomplete, missing or corrected, mark it and avoid generating a confirmed signal until reconciled.
+- Persist feed health and missing-candle events.
+
+### 8.3 Required market context calculations
+
+Implement deterministic, unit-tested services for:
+
+- PDH/PDL and previous close/open.
+- Daily pivot points and CPR.
+- R1/R2/R3 and S1/S2/S3.
+- CPR width and classification, with user-approved thresholds.
+- Virgin CPR detection and age.
+- Current-day high/low.
+- Gap size/direction and gap-fill state.
+- Swing highs/lows and prior turning points (parameterized swing definition).
+- Supply/demand zone references (initially manual annotation or approved deterministic rules; do not claim a discretionary zone detector is equivalent to the author's chart reading).
+- Cross-index state: bullish/bearish/neutral and nearby major level conflicts.
+
+## 9. Strategy engine contract
+
+Every strategy is a pure/deterministic component over finalized candles and a market-context snapshot. It must not make network calls or query the database directly.
+
+```python
+class Strategy(Protocol):
+    strategy_id: str
+    version: str
+
+    def evaluate(
+        self,
+        candles: Sequence[Candle],
+        context: MarketContext,
+        config: StrategyConfig,
+    ) -> StrategyEvaluation: ...
+```
+
+`StrategyEvaluation` must include `status` (`NO_SETUP`, `CANDIDATE`, `CONFIRMED`, `NOT_READY`), direction, trigger level, spot entry reference, invalidation level, target candidates, explanation, source/config provenance, candle timestamp and reason codes.
+
+### 9.1 Signal deduplication
+
+Use a deterministic dedupe key:
+
+`trading_date + underlying + strategy_id + direction + trigger_candle_timestamp + rule_version`.
+
+A strategy cannot emit multiple alerts for the same dedupe key. Re-entry after a closed trade must be an explicit new setup with a new trigger event and must still obey the two-trade daily cap.
+
+### 9.2 Cross-index filter
+
+Use both indices as context, consistent with the book's recommendation. Do not require both indices to emit identical signals in every case unless the individual strategy says so. Make cross-index conditions explicit per strategy: `CONFIRM`, `NEUTRAL_ALLOWED`, or `BLOCK_ON_OPPOSING_MAJOR_LEVEL`. Record the reason whenever a candidate is blocked.
+
+## 10. Options selection and payoff engine
+
+### 10.1 Mapping spot signals to option contracts
+
+The spot strategy generates direction and an underlying invalidation/target. The options engine then:
+
+1. Resolves the next eligible listed expiry according to configuration and instrument master.
+2. Reads the live option chain/quotes and contract metadata.
+3. Selects ATM/ITM/OTM distance based on configurable policy (default: ATM; user can change after evaluation).
+4. Filters out illiquid contracts using configurable minimum volume/OI, maximum bid-ask spread and maximum quote age.
+5. Calculates lot count, premium outlay/credit, maximum loss, max profit, breakeven, margin estimate and costs.
+6. Converts the underlying signal invalidation into an option risk/exit model using actual option price observations or a documented pricing/risk model. Do not assume option premium moves exactly by delta times spot movement.
+7. Rejects the setup if a reliable option quote is unavailable, quote is stale, spread is too wide, market is halted, contract is invalid, or risk exceeds the budget.
+
+### 10.2 Entry/exit simulation
+
+- Backtests must use historical prices for the selected actual contract(s), not current contract metadata retroactively.
+- Model fills using configurable bid/ask rules. For a buy, use ask-side entry and bid-side exit where quote data exists; otherwise apply conservative configurable slippage to OHLC data and label the approximation.
+- Use actual lot size and tick size effective on the trade date.
+- For spreads, calculate net debit/credit and payoff across all legs. Simulate each leg with realistic fill assumptions and reject partial-leg states in V1 paper trading unless a safe atomic spread simulation is implemented.
+- Stop/target triggers must use option premium or the selected underlying-trigger policy consistently. Store which trigger model was used.
+- If both stop and target are touched within one historical candle and intrabar ordering is unknown, use the conservative assumption (stop first) or higher-resolution data. Record the assumption in the report.
+- Square off all paper positions by the configured intraday cutoff.
+
+### 10.3 Option-selection configuration
+
+Provide settings for: strategy mode (`BUY_OPTIONS`, `DEFINED_RISK_SELLING`, `BOTH`), expiry preference, strike selection (`ATM`, `1_ITM`, `1_OTM`, etc.), max spread percentage/absolute width, minimum volume/OI, maximum quote age, allowed option premium range, max lots, and square-off time. Defaults must be conservative and visible.
+
+## 11. Risk engine (mandatory gate)
+
+The risk engine is the only component allowed to authorize a paper position. Strategy modules cannot bypass it.
+
+### 11.1 Pre-trade checks
+
+Reject a trade if any condition is true:
+
+- Daily opened-trade count is already 2.
+- Daily realized + unrealized loss + estimated charges has reached the daily loss cap.
+- Proposed risk exceeds ₹500 or the remaining daily risk budget. For a long option, proposed risk is the stop-based risk in §11.2; for a credit spread, its defined maximum loss.
+- A long option has no valid option stop level, or its stop is too close to survive the current bid/ask spread.
+- Contract is illiquid, stale or invalid.
+- Spread maximum loss cannot be determined.
+- Position size is below one lot, or premium outlay / margin exceeds available capital.
+- Another open position would cause total combined risk to exceed the daily cap.
+- Feed, broker session, market status or instrument master is unhealthy.
+- Strategy is disabled, not ready, or has unresolved required rule conditions.
+
+### 11.2 Risk formula
+
+For a single long option (stop-based risk):
+
+`risk_per_unit = (entry_premium - option_stop_premium) + slippage_gap_buffer_per_unit`
+
+`trade_risk = quantity * risk_per_unit + estimated_round_trip_costs`
+
+- `entry_premium` is the expected fill (ask side for a buy, plus configured slippage).
+- `option_stop_premium` is the option premium at which the position exits. It is derived from the strategy's spot invalidation using actual option price observations or a documented pricing/risk model (§10.1 step 6), rounded to the tick. Do not assume premium moves exactly by delta × spot movement.
+- `slippage_gap_buffer_per_unit` is configurable (absolute ₹ and/or % of the stop distance) and must be visible in the setup. It must not be zero by default. **User-approved default: 20% of the stop distance** (`slippage_gap_buffer_per_unit = 0.20 × (entry_premium − option_stop_premium)`). Example: entry ₹100, stop ₹80 → stop distance ₹20, buffer ₹4, risk ₹24 per unit before costs. Changing it requires confirmation and is audited (§14.3).
+- The intraday stop is mandatory for every long-option paper position. A position without an active stop must not be opened.
+- `capital_deployed = quantity * entry_premium + estimated_round_trip_costs` is tracked separately and must not exceed available capital (§11.1). It is not counted as risk.
+- The full premium remains the theoretical worst case and must still be shown in the setup as `premium_at_risk` for information.
+
+For a defined-risk credit spread:
+
+`max_loss = (spread_width - net_credit_received) * quantity + estimated_costs`, using valid contract multipliers/lot sizes and exchange tick rules. Spread risk is width-based in V1; a stop on a spread may exit early but never reduces its counted risk (user decision, §22 item 9).
+
+For a debit spread, calculate max loss as net debit paid plus costs.
+
+`allowed_quantity = floor_to_lot((min(per_trade_cap, remaining_daily_risk)) / risk_per_lot)`, where `risk_per_lot` is the stop-based risk per lot for long options and the defined maximum loss per lot for spreads, both including costs.
+
+If `allowed_quantity < 1 lot`, reject. Then reduce `allowed_quantity` further (in whole lots) if `capital_deployed` would exceed available capital; if that leaves less than one lot, reject.
+
+Daily loss calculation:
+
+`daily_net_pnl = realized_gross_pnl + unrealized_mark_to_market_pnl - estimated_or_actual_charges`.
+
+Block new trades when `daily_net_pnl <= -daily_loss_limit`. Also stop new entries if open risk plus realized losses can breach the configured daily budget. Open risk for a long option is its remaining stop-based risk; for a spread, its remaining maximum loss. Do not rely only on closed P&L. A stop overrun counts at its full realised loss.
+
+### 11.3 Risk state machine
+
+- `NORMAL`: new setups can be considered.
+- `TRADE_LIMIT_REACHED`: two positions have been opened today.
+- `DAILY_RISK_LOCKED`: daily loss cap reached.
+- `DATA_GUARD`: market feed or contract data unhealthy.
+- `MANUAL_PAUSE`: user paused paper trading.
+
+Only the next trading session may automatically clear `TRADE_LIMIT_REACHED` and `DAILY_RISK_LOCKED`. `DATA_GUARD` clears only after feed/data health is restored. `MANUAL_PAUSE` requires user action.
+
+## 12. Backtesting engine
+
+Use an event-driven engine, not only vectorized signal calculations. The engine must replay finalized underlying 5-minute candles, strategy events, option contract prices and simulated fills in chronological order.
+
+### 12.1 Backtest inputs
+
+- Date range and exchange calendar.
+- Underlying: NIFTY, BANKNIFTY or both.
+- Strategy selection and rule versions.
+- Option mode: long options, defined-risk selling, or both.
+- Expiry/strike selection policy.
+- Capital and risk limits.
+- Brokerage, statutory charges, taxes and slippage model.
+- Data source/coverage metadata.
+
+### 12.2 Metrics
+
+- Total trades and trades per strategy/underlying/direction.
+- Gross and net P&L.
+- Brokerage, taxes, spread and slippage cost breakdown.
+- Win rate, average win/loss, expectancy, average R multiple.
+- Profit factor.
+- Maximum drawdown and drawdown duration.
+- Largest loss and consecutive losses.
+- Stop overruns: count, and planned vs realised loss per trade (worst and average overrun in ₹ and R).
+- Capital utilization and margin peak.
+- Rejection counts by reason (risk, liquidity, no data, cross-index conflict, etc.).
+- Results by month, weekday, expiry proximity, time-of-day, strategy and instrument.
+
+### 12.3 Bias and integrity controls
+
+- No look-ahead: context levels must be computed only from data available at that timestamp.
+- No survivorship bias in historical contract selection; use contract master as of historical date.
+- Include expired contracts and correct lot sizes/tick sizes for each date.
+- Do not use future option chain values to select a contract.
+- Model realistic quote spread, slippage, costs and partial/missing bars.
+- Keep raw data source and checksum/version for reproducibility.
+- Report data coverage and assumptions alongside every result.
+- Provide a train/validation/test date split for parameter evaluation; do not optimize and report performance on the same period without disclosure.
+
+### 12.4 Spot-only research mode
+
+If historical options data is unavailable, allow a separate `UNDERLYING_SIGNAL_BACKTEST` that evaluates entry/exit on the underlying spot only. Label all reports prominently: **“Spot signal study — not an options P&L backtest.”** Do not mix these results with options strategy returns.
+
+## 13. Live paper-trading engine
+
+- Consume live FYERS data WebSocket updates.
+- Finalize 5-minute index candles, update context, evaluate ready strategies and pass confirmed signals through options selection and risk checks.
+- Simulate entries/exits from live option quotes with bid/ask-aware pricing and configured slippage.
+- Store all paper orders, fills, positions, P&L, charges and rejection reasons.
+- Every long-option paper position carries an active option stop from entry. Simulate stop exits at the bid available when the stop is crossed, not at the stop level; record planned vs realised loss and flag overruns.
+- Support manual pause/resume and a global emergency pause for paper trading.
+- Never call FYERS transaction endpoints.
+- Show a persistent UI banner: `PAPER MODE — NO REAL ORDERS ARE SENT`.
+
+## 14. Alerts and dashboard
+
+### 14.1 Telegram alert payload
+
+Each confirmed, risk-approved setup should include:
+
+- Underlying and spot direction.
+- Strategy name and rule version.
+- Signal candle time (IST).
+- Spot entry reference, stop/invalidation and target(s).
+- Option contract or all spread legs, expiry, strike, CE/PE.
+- Indicative premium/credit, quantity/lots, max loss, max profit, breakeven and estimated costs.
+- Risk used and daily risk remaining.
+- Cross-index context and any warning.
+- Data timestamp and quote freshness.
+- Explicit label `PAPER TRADE IDEA — NOT EXECUTED`.
+
+Send follow-up alerts for paper entry, exit, stop, target, invalidation, data disconnect and daily risk lock. Deduplicate notifications and persist delivery status. Do not send an alert for a candidate that has not passed risk checks.
+
+### 14.2 Dashboard pages
+
+1. **Trading Control Center:** market status, NIFTY/BANKNIFTY spot, feed health, selected option quotes, active mode, risk state, trade count, daily P&L and remaining risk.
+2. **Live Chart:** 5-minute candles, PDH/PDL, CPR/pivots, virgin CPR, current-day high/low, signal markers and option setup details.
+3. **Strategy Monitor:** all 15 strategies, enabled/ready status, latest evaluation, reason codes and configuration version.
+4. **Signals & Alerts:** candidate/confirmed/rejected signals, Telegram status, filters and searchable history.
+5. **Paper Positions:** open/closed positions, legs, fills, premium, stop/target, P&L, costs and exit reason.
+6. **Backtesting:** run configuration, progress, results, equity curve, drawdown, trade list, strategy comparison and downloadable CSV.
+7. **Trade Journal:** every setup, decision, rejection, fill and state transition.
+8. **Settings:** capital, risk, max trades, option selection, strategy parameters, data provider, Telegram connection and session controls.
+9. **System Health:** FYERS auth/feed, Redis, DB, worker status, last tick/candle, missing data and error logs.
+
+### 14.3 Dashboard safety
+
+- Display mode prominently: `BACKTEST`, `LIVE PAPER`, `PAUSED`.
+- No real-order action in V1.
+- Require confirmation for changing risk limits or strategy rules.
+- Audit every configuration change with old/new value and timestamp.
+
+## 15. REST API outline
+
+Use versioned `/api/v1` routes. Return Pydantic-validated responses and standard error envelopes.
+
+| Method | Route | Purpose |
+|---|---|---|
+| GET | `/api/v1/health` | Application and dependency health |
+| GET | `/api/v1/market/overview` | NIFTY/BANKNIFTY prices and feed status |
+| GET | `/api/v1/market/candles` | OHLCV candle history |
+| GET | `/api/v1/market/context` | PDH/PDL, CPR, pivots, gaps, levels |
+| GET | `/api/v1/strategies` | Strategy list/status |
+| GET | `/api/v1/strategies/{id}` | Strategy details/config |
+| PUT | `/api/v1/strategies/{id}/config` | Update approved parameters |
+| GET | `/api/v1/signals` | Search/filter signal history |
+| GET | `/api/v1/signals/{id}` | Signal detail and lifecycle |
+| GET | `/api/v1/options/chain` | Option chain/eligible contracts |
+| POST | `/api/v1/backtests` | Create backtest job |
+| GET | `/api/v1/backtests` | List backtests |
+| GET | `/api/v1/backtests/{id}` | Backtest summary |
+| GET | `/api/v1/backtests/{id}/trades` | Backtest trade list |
+| POST | `/api/v1/paper/start` | Start paper engine |
+| POST | `/api/v1/paper/pause` | Pause paper engine |
+| POST | `/api/v1/paper/resume` | Resume paper engine |
+| GET | `/api/v1/paper/positions` | Open/closed paper positions |
+| GET | `/api/v1/paper/journal` | Paper trade journal |
+| GET | `/api/v1/risk/status` | Risk limits and lock state |
+| PUT | `/api/v1/settings/risk` | Update risk configuration |
+| GET | `/api/v1/integrations/fyers/status` | FYERS connection state |
+| POST | `/api/v1/integrations/fyers/connect` | Start FYERS auth flow |
+| GET | `/api/v1/integrations/telegram/status` | Telegram connection status |
+| POST | `/api/v1/integrations/telegram/test` | Send test notification |
+
+Use WebSocket `/api/v1/ws/dashboard` for pushed market, signal, risk and paper-position events. Authenticate the WebSocket and validate event schemas.
+
+## 16. Database design (minimum entities)
+
+Use UUID primary keys unless a natural provider identifier is required. Store all timestamps in UTC; store exchange trading date separately.
+
+| Table | Key fields / purpose |
+|---|---|
+| `app_settings` | User configuration, capital, risk, session and option settings |
+| `broker_sessions` | Encrypted token metadata, expiry, status; never store secrets in plaintext |
+| `instruments` | Provider symbol, exchange, instrument type, strike, expiry, lot/tick size, validity dates |
+| `market_ticks` | Optional raw/normalized tick archive, hypertable |
+| `candles` | Instrument, timeframe, timestamp, OHLCV, source (provider), finality; hypertable; one row per provider (§16.1) |
+| `market_context` | Trading date, underlying, PDH/PDL, CPR/pivots, gaps, context JSON/version |
+| `strategy_definitions` | Strategy ID/name/version/enabled/status/source metadata |
+| `strategy_configs` | Versioned JSON/YAML config and approval metadata |
+| `strategy_evaluations` | Candle, strategy, status, reason codes, evaluation payload |
+| `signals` | Direction, underlying, levels, lifecycle state, dedupe key |
+| `option_setups` | Contract/legs, expiry, strike, premium, max loss/profit, margin estimate |
+| `risk_events` | Risk checks, allowed/rejected decision, remaining budget and reason |
+| `backtest_runs` | Config, data coverage, code/rule versions, metrics, status |
+| `backtest_trades` | Historical simulated trades and cost/fill details |
+| `paper_orders` | Simulated order intents and statuses; not broker orders |
+| `paper_fills` | Simulated fill price, quantity, time, spread/slippage assumptions |
+| `paper_positions` | Open/closed position state, legs, stop/target and P&L |
+| `daily_risk_state` | Start capital, opened trades, realized/unrealized P&L, lock state |
+| `alerts` | Message, channel, delivery status, dedupe key |
+| `audit_log` | Configuration changes and important state transitions |
+| `system_events` | Feed gaps, reconnects, errors and service health events |
+| `data_coverage` | What history has been fetched, per provider, contract, timeframe and trading day (§16.1) |
+| `data_reconciliations` | Canonical provider per contract-day and how sources were compared (§16.1) |
+
+Add indexes for `(instrument_id, timeframe, timestamp)`, trading date, strategy ID, signal status, expiry/strike and dedupe keys. Use migrations; never rely on automatic production schema creation.
+
+### 16.1 Historical data storage
+
+Historical candles are fetched once, stored in PostgreSQL/TimescaleDB, and reused by every backtest and by the market-context calculations. Provider quotas (FYERS expired-data limits, Breeze daily quota) make re-downloading expensive, so the system must always know what it already holds.
+
+**Candles per provider.** `candles` keeps one row per provider: the unique key is `(instrument_id, timeframe, ts, source)`. Candles from different providers are never overwritten by each other; the canonical series for a contract-day is chosen through `data_reconciliations`.
+
+**`data_coverage`** — one row per `(provider, instrument_id, timeframe, trading_date)`, unique:
+
+| Field | Purpose |
+|---|---|
+| `provider` | `FYERS`, `BREEZE`, `DHAN`, `NSE_BHAVCOPY`, … |
+| `instrument_id` | Stable internal contract ID (§7.3), never a reusable provider token |
+| `timeframe`, `trading_date` | What was requested |
+| `status` | `COMPLETE`, `PARTIAL`, `EMPTY` (provider returned nothing), `NOT_AVAILABLE` (provider says no data), `FAILED` (error) |
+| `candle_count`, `expected_candle_count` | Expected = full session for the timeframe (75 five-minute candles for 09:15–15:30), less any exchange-declared halt |
+| `first_ts`, `last_ts` | Range actually returned |
+| `fetched_at`, `request_ref` | When, and which job/request fetched it |
+| `raw_archive_path` | Path of the archived raw response (below) |
+| `content_hash` | Hash of the normalised candles, to detect silent provider revisions on re-fetch |
+| `retry_after`, `error` | Back-off for `FAILED`/`EMPTY`; error text |
+
+Rules:
+1. A backfill job first reads `data_coverage` and requests only contract-days that are missing, `PARTIAL`, or `FAILED`/`EMPTY` past `retry_after`. `COMPLETE` and `NOT_AVAILABLE` rows are not re-requested unless the user forces a refresh.
+2. `PARTIAL` days list the missing intervals in `system_events` with type `DATA_GAP`.
+3. A coverage report (per underlying, expiry, provider and date range) is available from the API and is stored with every backtest run.
+4. Coverage writes and candle writes for one contract-day happen in one transaction.
+
+**`data_reconciliations`** — one row per `(instrument_id, timeframe, trading_date)`:
+
+| Field | Purpose |
+|---|---|
+| `canonical_provider` | Provider whose candles the backtest uses for that contract-day |
+| `method` | `SINGLE_SOURCE`, `PREFERRED_ORDER` (first `COMPLETE` provider in the configured order), `CROSS_CHECKED` (compared and within tolerance), `MERGED` (gaps filled from a second provider) |
+| `compared_providers` | Providers compared |
+| `max_close_diff_pct`, `mismatched_candles` | Result of the comparison on overlapping candles |
+| `interval_sources` | Only for `MERGED`: which provider supplied each interval |
+| `rule_version`, `decided_at`, `notes` | Reproducibility |
+
+Rules:
+1. Provider order defaults to FYERS, then Breeze, then Dhan (§7.3.1); configurable.
+2. When two providers overlap, closes are compared; a difference above `data.reconciliation.max_close_diff_pct` on more than `max_mismatched_candles` candles marks the contract-day `CONFLICT` and the backtest excludes it unless the user overrides.
+3. `MERGED` is allowed only when enabled in config and is reported on every trade that uses it.
+4. Every `backtest_trades` row stores the reconciliation ID for each leg, so its data source can be traced.
+
+**Raw archive.** Every provider response is stored compressed under `./data/raw/<provider>/<yyyy>/<mm>/<trading_date>/<instrument_id>_<timeframe>.json.gz` before normalisation. Candles can then be rebuilt after a normalisation bug fix without spending provider quota. Raw archives are kept indefinitely and excluded from Git.
+
+**TimescaleDB policies** (defaults, configurable in `data:` §21):
+
+| Table | Chunk interval | Compression | Retention |
+|---|---|---|---|
+| `candles` | 7 days | Compress chunks older than 14 days; segment by `instrument_id, timeframe, source`, order by `ts` | Keep indefinitely (backtests need full history) |
+| `market_ticks` (optional) | 1 day | Compress after 2 days | Drop after 30 days |
+| `strategy_evaluations` | 7 days | Compress after 30 days | Keep 365 days |
+| `system_events` | 7 days | Compress after 30 days | Keep 180 days |
+
+Size guide (approximate, for planning only): tracking 2 underlyings × 2 expiries × 42 contracts (ATM ±10 strikes, CE and PE) × 75 candles × 250 trading days is about 3.2 million candle rows a year per provider, well under 1 GB before compression. Ticks are the only table that grows fast, hence the short retention.
+
+**Tests:** backfill skips `COMPLETE` days; `PARTIAL` days are re-requested only for missing intervals; a changed `content_hash` on re-fetch raises a `system_events` warning; reconciliation picks the canonical provider deterministically; `CONFLICT` days are excluded from backtests; retention jobs never touch `candles`.
+
+## 17. Security and operational requirements
+
+- Use environment variables or a secrets manager for FYERS credentials, Telegram token and database credentials.
+- Encrypt sensitive tokens at rest; restrict database and log access.
+- Use secure, HTTP-only cookies or a properly implemented token-based auth flow for the dashboard.
+- Add CSRF protection where cookie auth is used, rate limiting and strict CORS allowlists.
+- Validate all inputs; never execute user-supplied code or YAML tags.
+- Restrict admin/settings endpoints to the authenticated owner.
+- Keep an append-only audit trail for risk/configuration changes.
+- Back up PostgreSQL daily and test restoration.
+- Add health/readiness endpoints and graceful worker shutdown.
+- Use NTP/time synchronization; alert on clock drift.
+- Handle market holidays, special sessions and exchange circular changes through a maintained calendar/configuration source.
+- Do not treat an API success response as proof of market data completeness; monitor timestamps and gaps.
+
+## 18. Testing and acceptance criteria
+
+### 18.1 Unit tests
+
+- Pivot/CPR formulas and virgin CPR logic.
+- PDH/PDL and gap calculations.
+- Candle construction/finalization and timezone boundaries.
+- All 15 strategy rules with positive, negative and boundary fixtures.
+- Option contract selection and expiry selection.
+- Long option and defined-risk spread payoff calculations.
+- Lot rounding, tick rounding and charges.
+- Per-trade risk, daily risk, max trade count and lockout state machine.
+- Stop-based long-option sizing: risk to stop, slippage/gap buffer, capital-deployed limit, and rejection when no valid stop exists.
+- Stop-overrun accounting: a gapped stop counts its full realised loss toward the daily limit.
+- Signal deduplication and re-entry logic.
+
+### 18.2 Integration tests
+
+- FYERS adapter mocked responses, auth expiry and reconnect.
+- Historical backfill and WebSocket-to-candle pipeline, including coverage-aware resume (no re-download of `COMPLETE` contract-days) and provider reconciliation (§16.1).
+- DB persistence and Redis event flow.
+- Strategy → option setup → risk gate → paper trade lifecycle.
+- Telegram delivery/retry/deduplication.
+- API auth and dashboard WebSocket authorization.
+
+### 18.3 Deterministic replay tests
+
+Given the same market-data fixture, instrument master, rule version and settings, the engine must produce the same ordered signals, risk decisions and paper trades. Persist data/config/code versions for reproducibility.
+
+### 18.4 V1 acceptance checklist
+
+- [ ] FYERS authentication and live market data work with secrets protected.
+- [ ] NIFTY and BANKNIFTY 5-minute spot candles are built and finalized correctly.
+- [ ] Instrument master is refreshed and archived; actual expiries/lot sizes/tick sizes are used.
+- [ ] Historical option-data feasibility is proven for the supported date range.
+- [ ] Downloaded history is recorded in `data_coverage`; every backtest trade traces to a `data_reconciliations` row (§16.1).
+- [ ] All 15 strategies have complete rulebook entries and user-approved operational definitions before being enabled.
+- [ ] Backtest and live paper mode use the same strategy engine.
+- [ ] Historical options P&L uses actual contract-specific historical data.
+- [ ] Costs, bid/ask spread, slippage and conservative intrabar fill assumptions are included.
+- [ ] Maximum 2 opened trades/day is enforced across both underlyings.
+- [ ] Maximum ₹500 risk to stop per trade (including costs and slippage buffer) and ₹1,000 daily loss are enforced at ₹1 lakh capital.
+- [ ] Premium outlay is checked against available capital separately from risk.
+- [ ] Stop overruns are recorded and reported in backtests and paper results.
+- [ ] Risk budget is shared across open positions and realized losses.
+- [ ] Naked short options are disabled; selling is via defined-risk spreads only.
+- [ ] Paper trades use live option quotes and never send broker orders.
+- [ ] Telegram and dashboard alerts are deduplicated and auditable.
+- [ ] Daily square-off and risk lockout work across restart/reconnect.
+- [ ] Dashboard clearly shows PAPER mode and data/broker health.
+- [ ] No live order placement code path is available in V1.
+
+## 19. Delivery phases and implementation order
+
+### Phase 0 — Data and rules feasibility (must happen first)
+
+1. Verify FYERS account/API access and market-data permissions.
+2. Run historical-data feasibility tests for spot and expired options.
+3. Archive sample symbol masters and validate current expiry/lot metadata.
+4. Inspect all relevant PDF pages and produce `docs/STRATEGY_RULEBOOK.md` for all 15 patterns.
+5. List every ambiguous rule and obtain user approval for its operational parameterization.
+
+**Exit gate:** No strategy coding until the strategy rulebook and data feasibility report exist. Do not claim options backtesting is supported until actual expired contract data has been retrieved and validated.
+
+### Phase 1 — Foundation
+
+- Repository, Docker Compose, PostgreSQL/TimescaleDB, Redis, FastAPI, React shell.
+- Authentication for app owner, configuration and audit log.
+- FYERS adapter, token/session status, symbol master archive.
+- Health checks and structured logs.
+
+### Phase 2 — Market data and context
+
+- WebSocket ingestion and reconnect handling.
+- Historical candle backfill.
+- Canonical 5-minute candle builder.
+- PDH/PDL, CPR, pivots, gaps, virgin CPR and cross-index context.
+- Chart UI and data-quality indicators.
+
+### Phase 3 — Strategy engine
+
+- Strategy base contract and rulebook loader.
+- Implement each strategy behind feature flags.
+- Unit/fixture tests per strategy.
+- Signal lifecycle, deduplication and rejection reasons.
+
+### Phase 4 — Options and risk
+
+- Contract/expiry/strike discovery.
+- Long option and defined-risk spread payoff engine.
+- Liquidity/quote freshness checks.
+- Shared risk engine with 2 trades/day, ₹500/trade, ₹1,000/day.
+
+### Phase 5 — Backtesting
+
+- Event-driven replay.
+- Contract-specific option price replay.
+- Costs, slippage and fill model.
+- Metrics, trade list, charts and reproducible reports.
+
+### Phase 6 — Live paper trading and alerts
+
+- Live signal processing.
+- Simulated option fills/positions.
+- Telegram and dashboard notifications.
+- Pause/resume, daily lockout, square-off and restart recovery.
+
+### Phase 7 — Local hardening and deployment
+
+- Full regression and deterministic replay tests.
+- Security review and secrets validation.
+- Local monitoring, backup/restore and runbooks.
+- Run the complete V1 stack on the user's Windows machine using Docker Desktop and Docker Compose.
+- Validate that the platform survives container restarts and recovers paper positions and risk locks from persistent storage.
+- Observe in paper mode before considering any future remote deployment or live-execution project.
+
+## 20. V1 deployment topology — Docker Desktop (local only)
+
+**V1 must run locally on the user's Windows computer using Docker Desktop. Do not deploy V1 to a VPS, AWS, Azure, GCP, or any public cloud.** The repository must include a working `docker-compose.yml`, `.env.example`, Dockerfiles, health checks, named volumes and a one-command startup path.
+
+Recommended local services:
+
+- `frontend`: React production build served by Nginx; publish only the dashboard port to localhost.
+- `backend-api`: FastAPI/Uvicorn; publish the API port to localhost.
+- `worker`: Celery worker for data processing, backtests, reports and notifications.
+- `scheduler`: one scheduler process for market-session jobs and contract-master refreshes; ensure only one active scheduler instance.
+- `postgres`: PostgreSQL with TimescaleDB extension; persistent named volume.
+- `redis`: internal event bus/cache; no host port publication required unless needed for local debugging.
+- `prometheus` and `grafana`: optional Compose profile, disabled by default to reduce local resource usage.
+
+### 20.1 Local host and networking rules
+
+- Support Docker Desktop on Windows 10/11 with the WSL2 backend. Document Docker Desktop installation, WSL2 prerequisites and resource allocation.
+- Use Docker Compose service DNS names inside containers (for example, `postgres`, `redis`, `backend-api`); never use `localhost` for container-to-container connections.
+- Bind published application ports to `127.0.0.1` by default, not `0.0.0.0`, so the dashboard/API are not exposed to the LAN unintentionally.
+- The browser accesses the dashboard through `http://localhost:<frontend-port>`; the frontend calls the API through a same-origin reverse-proxy path such as `/api` to avoid hardcoded container addresses.
+- Configure the FYERS OAuth redirect/callback URI for local development using the exact localhost callback URL registered in the FYERS developer app. If FYERS does not accept the chosen localhost callback form, document the supported secure local callback flow; do not work around it by exposing secrets.
+- Telegram outbound requests and FYERS API/WebSocket connections require internet access. The application and database remain local; market data is received from FYERS over the internet.
+- Do not require a public domain, public IP, inbound firewall opening or HTTPS reverse proxy for localhost-only V1. Document that any later remote access requires a separate security design.
+
+### 20.2 Persistence, restart and backup
+
+- Use named Docker volumes for PostgreSQL data. Do not store database files only inside an ephemeral container filesystem.
+- Persist application-generated reports, downloaded instrument masters and permitted historical datasets under a clearly documented host-mounted `./data` directory or named volume.
+- Persist paper-trade positions, daily trade count, realized/unrealized P&L, risk lock state, signal deduplication keys and strategy configuration in PostgreSQL, not only in process memory or Redis.
+- On restart, reconcile open paper positions using the latest valid market data. If the last quote is stale or missing, mark valuation as stale and block new entries until data is healthy; never fabricate a fill or silently close a position.
+- Provide `scripts/backup.ps1` and `scripts/restore.ps1` (or equivalent documented commands) for local PostgreSQL backups and restoration. Backups should be written outside the database container and must not include `.env` secrets.
+- Provide safe commands for `docker compose up -d --build`, `docker compose down`, viewing logs, running migrations, creating a backup and restoring a backup. Warn that `docker compose down -v` deletes persistent volumes and must not be used for normal shutdown.
+
+### 20.3 Windows host operational requirements
+
+- The host must remain powered on, connected to the internet and not enter sleep/hibernation during market monitoring. Document Windows power settings needed during paper-trading sessions.
+- Docker Desktop must be running before the market session. Provide a health/status page that clearly reports container, database, Redis, FYERS authentication, WebSocket and last-tick status.
+- The application must use `Asia/Kolkata` for market-session logic regardless of the Windows host timezone. Store timestamps in UTC.
+- Handle Windows restarts, Docker Desktop restarts, network interruptions, FYERS token expiry and WebSocket reconnects safely. After a disconnect, block new entries until market data has recovered and the system has reconciled state.
+- Provide a local-only first-run setup guide and avoid assuming the user has Python, Node.js or PostgreSQL installed on Windows; those runtime dependencies should run inside containers. Docker Desktop is the required host dependency.
+
+### 20.4 Resource guidance
+
+Target a practical local development setup with at least 4 CPU cores and 8 GB RAM available to Docker Desktop; 16 GB system RAM is recommended when running the frontend, backend, worker, database and optional observability services together. Keep Prometheus/Grafana optional. Provide health checks and sensible resource usage; do not run unnecessary microservices.
+
+### 20.5 Local security
+
+- Keep `.env` out of Git and provide `.env.example` with placeholder values only.
+- Never expose FYERS app secret, access token, Telegram bot token or database password to frontend code or browser storage.
+- Bind app ports to loopback by default. Keep PostgreSQL and Redis internal to the Compose network.
+- Do not enable remote dashboard access, public tunnels or port forwarding in V1.
+- Document that local deployment does not eliminate the need to protect the Windows account, Docker Desktop and backup files.
+
+## 21. Configuration example
+
+```yaml
+app:
+  timezone: Asia/Kolkata
+  mode: PAPER
+  live_order_execution_enabled: false
+
+capital:
+  initial_capital_inr: 100000
+
+risk:
+  max_trades_per_day: 2
+  max_risk_per_trade_pct: 0.50
+  max_daily_loss_pct: 1.00
+  include_unrealized_pnl: true
+  include_estimated_charges: true
+  allow_scale_in: false
+  block_naked_option_selling: true
+  long_option_risk_model: STOP_BASED        # risk = loss at option stop + costs + buffer
+  require_option_stop: true
+  slippage_gap_buffer_pct_of_stop: 20       # user-approved default (§11.2)
+  credit_spread_risk_model: WIDTH_BASED     # fixed in V1, see §22 item 9
+  check_capital_deployed: true
+
+market:
+  underlyings:
+    - NIFTY
+    - BANKNIFTY
+  signal_timeframe: 5m
+  exchange_timezone: Asia/Kolkata
+  square_off_time: "15:20"
+
+options:
+  modes:
+    - BUY_OPTIONS
+    - DEFINED_RISK_SELLING
+  default_strike_selection: ATM
+  expiry_selection: NEAREST_VALID_LISTED
+  require_live_bid_ask: true
+  max_quote_age_seconds: 5
+
+data:
+  history_provider_order: [FYERS, BREEZE, DHAN]   # §7.3.1, §16.1
+  raw_archive_dir: ./data/raw
+  reconciliation:
+    max_close_diff_pct: 0.50
+    max_mismatched_candles: 3
+    allow_merged_contract_days: false
+  timescale:
+    candles: {chunk: 7d, compress_after: 14d, retain: forever}
+    market_ticks: {enabled: false, chunk: 1d, compress_after: 2d, retain: 30d}
+    strategy_evaluations: {chunk: 7d, compress_after: 30d, retain: 365d}
+    system_events: {chunk: 7d, compress_after: 30d, retain: 180d}
+
+alerts:
+  telegram_enabled: true
+  dashboard_enabled: true
+
+execution:
+  paper_trading_enabled: true
+  live_orders_enabled: false
+```
+
+This is an initial config shape. Validate and refine it with Pydantic; do not assume the example alone defines all runtime settings.
+
+## 22. Known risks, limitations and decisions to resolve
+
+1. **Historical options data entitlement:** Verify actual FYERS plan and expired F&O intraday access. This is a critical feasibility dependency for realistic option backtests. FYERS Standard (10 expired intraday requests/day) is insufficient; Prime is required, with ICICI Breeze as the secondary source (§7.3.1).
+2. **Strategy interpretation:** The book includes chart-reading concepts that are not always expressed as numeric rules. They require formalization and approval.
+3. **Options execution realism:** OHLC-only option data cannot reproduce queue position or exact bid/ask fills. Reports must state fill assumptions and uncertainty.
+4. **Option selling risk:** V1 uses defined-risk spreads only to make maximum loss calculable. Naked short selling is out of scope.
+5. **Cross-index correlation:** NIFTY and BANKNIFTY may diverge. Cross-index filters must be strategy-specific and configurable, not treated as a universal veto.
+6. **Exchange contract changes:** Expiry day, lot size, strike interval and symbol naming may change. Always discover from current contract metadata and exchange notices.
+7. **Operational outages:** WebSocket disconnects, stale quotes, token expiry, internet loss and Windows host sleep/restart can invalidate setups. The safe response is to pause new entries and flag the system.
+8. **Stop-based risk and gaps (v1.2):** Long-option risk is the planned loss at the stop. Gaps and fast markets can fill stops worse than planned, so realised losses may exceed ₹500. Mitigations: a non-zero slippage/gap buffer, bid-side stop simulation, overrun tracking, and full realised loss counted toward the daily limit.
+9. **Decided — credit-spread risk model:** V1 sizes credit spreads by width-based maximum loss only; a stop-based model for spreads is not permitted. At ₹500 per trade, most one-lot spreads will exceed the cap and be rejected, so defined-risk selling is expected to produce few trades. The risk engine must record these as `SPREAD_MAX_LOSS_OVER_CAP` rejections so the effect is visible in backtests and the journal.
+10. **Regulatory/broker conditions:** Before any future live execution phase, review current SEBI/exchange algo-trading requirements, broker API terms, static-IP requirements (if applicable), order tagging and approval processes. Do not infer that a paper-trading implementation is automatically approved for live automation.
+
+## 23. Official references
+
+Use these official references during implementation and verify that the pages have not changed:
+
+- FYERS API v3 getting started: https://fyers.in/api-docs/v3/getting-started/
+- FYERS API documentation: https://fyers.in/api-docs/
+- FYERS API standards/auth conventions: https://fyers.in/api-docs/v3/api/api-standards/
+- FYERS historical data API: https://fyers.in/api-docs/v3/api/market-data/historical-data/
+- FYERS quotes API: https://fyers.in/api-docs/v3/api/market-data/quotes/
+- FYERS WebSocket overview: https://fyers.in/api-docs/v3/api/websockets/
+- FYERS Data Socket connect/subscribe: https://fyers.in/api-docs/v3/api/websockets/data-socket/overview/data-socket-connect-and-subscribe/
+- FYERS Data Socket symbol updates: https://fyers.in/api-docs/v3/api/websockets/data-socket/data-socket-symbol-update/
+- FYERS API plans/rate limits: https://fyers.in/notice-board/changes-to-fyers-api-rate-limits-and-usage
+
+The uploaded strategy PDF is the source for the 15 named strategies and 5-minute spot-chart requirement. The implementation agent must use the exact uploaded PDF available in the project context to complete the rulebook; this specification intentionally does not invent conditions where the book's chart examples or discretionary descriptions need further interpretation.
+
+---
+
+## Final implementation directive
+
+Start with **Phase 0**. Deliver (1) FYERS data-feasibility report, (2) complete `STRATEGY_RULEBOOK.md` with source page references and unresolved questions, and (3) a runnable local Windows/Docker Desktop project skeleton with tests and Docker Compose. Only after those deliverables are reviewed should the agent proceed to strategy implementation. Keep V1 permanently in paper-only mode unless a separately reviewed and explicitly approved future specification replaces this restriction.

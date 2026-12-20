@@ -1,0 +1,30 @@
+# Secrets
+.env
+*.pem
+*.key
+
+# Local data (instrument masters, raw provider responses, reports, logs)
+data/*
+!data/.gitkeep
+
+# Copyrighted source material: keep local, never commit or publish
+docs/*.pdf
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# Node
+node_modules/
+dist/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

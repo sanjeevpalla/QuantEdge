@@ -1,0 +1,169 @@
+"""Phase 0 tables: instruments, broker sessions, candles and history bookkeeping (spec §16, §16.1).
+
+Timestamps are UTC; the exchange trading date is stored in its own column.
+"""
+
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+
+from sqlalchemy import (
+    BigInteger,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.base import Base
+
+
+def _uuid() -> uuid.UUID:
+    return uuid.uuid4()
+
+
+class Instrument(Base):
+    """Stable contract identity. `contract_key` never depends on a reusable provider token."""
+
+    __tablename__ = "instruments"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    contract_key: Mapped[str] = mapped_column(String(80), unique=True)
+    exchange: Mapped[str] = mapped_column(String(10))
+    underlying: Mapped[str] = mapped_column(String(20), index=True)
+    instrument_type: Mapped[str] = mapped_column(String(10))  # INDEX | FUT | OPT
+    expiry: Mapped[date | None] = mapped_column(Date, index=True)
+    strike: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    option_type: Mapped[str | None] = mapped_column(String(2))  # CE | PE
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class InstrumentVersion(Base):
+    """Attributes that can change over a contract's life (lot size, tick, provider symbol/token)."""
+
+    __tablename__ = "instrument_versions"
+    __table_args__ = (UniqueConstraint("instrument_id", "provider", "valid_from"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    instrument_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("instruments.id"), index=True)
+    provider: Mapped[str] = mapped_column(String(20))
+    provider_symbol: Mapped[str] = mapped_column(String(60), index=True)
+    provider_token: Mapped[str | None] = mapped_column(String(40))
+    lot_size: Mapped[int] = mapped_column(Integer)
+    tick_size: Mapped[Decimal] = mapped_column(Numeric(10, 4))
+    valid_from: Mapped[date] = mapped_column(Date)
+    valid_to: Mapped[date | None] = mapped_column(Date)  # null = still current
+
+
+class InstrumentMasterSnapshot(Base):
+    """One row per archived symbol-master file (spec §7.3: archive daily)."""
+
+    __tablename__ = "instrument_master_snapshots"
+    __table_args__ = (UniqueConstraint("provider", "segment", "snapshot_date"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    provider: Mapped[str] = mapped_column(String(20))
+    segment: Mapped[str] = mapped_column(String(20))
+    snapshot_date: Mapped[date] = mapped_column(Date)
+    source_url: Mapped[str] = mapped_column(Text)
+    archive_path: Mapped[str] = mapped_column(Text)
+    sha256: Mapped[str] = mapped_column(String(64))
+    row_count: Mapped[int] = mapped_column(Integer)
+    relevant_rows: Mapped[int] = mapped_column(Integer)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class BrokerSession(Base):
+    __tablename__ = "broker_sessions"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    provider: Mapped[str] = mapped_column(String(20), index=True)
+    access_token_enc: Mapped[bytes] = mapped_column(LargeBinary)
+    status: Mapped[str] = mapped_column(String(20))  # ACTIVE | EXPIRED | REVOKED
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Candle(Base):
+    """Hypertable on `ts`. One row per provider (spec §16.1)."""
+
+    __tablename__ = "candles"
+
+    instrument_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("instruments.id"), primary_key=True)
+    timeframe: Mapped[str] = mapped_column(String(4), primary_key=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    source: Mapped[str] = mapped_column(String(20), primary_key=True)
+    trading_date: Mapped[date] = mapped_column(Date)
+    open: Mapped[Decimal] = mapped_column(Numeric(14, 4))
+    high: Mapped[Decimal] = mapped_column(Numeric(14, 4))
+    low: Mapped[Decimal] = mapped_column(Numeric(14, 4))
+    close: Mapped[Decimal] = mapped_column(Numeric(14, 4))
+    volume: Mapped[int] = mapped_column(BigInteger, default=0)
+    open_interest: Mapped[int | None] = mapped_column(BigInteger)
+    is_final: Mapped[bool] = mapped_column(default=True)
+
+
+class DataCoverage(Base):
+    __tablename__ = "data_coverage"
+    __table_args__ = (UniqueConstraint("provider", "instrument_id", "timeframe", "trading_date"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    provider: Mapped[str] = mapped_column(String(20))
+    instrument_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("instruments.id"), index=True)
+    timeframe: Mapped[str] = mapped_column(String(4))
+    trading_date: Mapped[date] = mapped_column(Date, index=True)
+    status: Mapped[str] = mapped_column(String(16))  # COMPLETE|PARTIAL|EMPTY|NOT_AVAILABLE|FAILED
+    candle_count: Mapped[int] = mapped_column(Integer, default=0)
+    expected_candle_count: Mapped[int] = mapped_column(Integer)
+    first_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    request_ref: Mapped[str | None] = mapped_column(String(80))
+    raw_archive_path: Mapped[str | None] = mapped_column(Text)
+    content_hash: Mapped[str | None] = mapped_column(String(64))
+    retry_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class DataReconciliation(Base):
+    __tablename__ = "data_reconciliations"
+    __table_args__ = (UniqueConstraint("instrument_id", "timeframe", "trading_date"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    instrument_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("instruments.id"), index=True)
+    timeframe: Mapped[str] = mapped_column(String(4))
+    trading_date: Mapped[date] = mapped_column(Date)
+    canonical_provider: Mapped[str | None] = mapped_column(String(20))
+    method: Mapped[str] = mapped_column(String(20))  # SINGLE_SOURCE|PREFERRED_ORDER|CROSS_CHECKED|MERGED|CONFLICT
+    compared_providers: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    max_close_diff_pct: Mapped[Decimal | None] = mapped_column(Numeric(8, 4))
+    mismatched_candles: Mapped[int | None] = mapped_column(Integer)
+    interval_sources: Mapped[dict | None] = mapped_column(JSONB)
+    rule_version: Mapped[str] = mapped_column(String(20))
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    notes: Mapped[str | None] = mapped_column(Text)
+
+
+class SystemEvent(Base):
+    """Hypertable on `ts`; the primary key includes `ts` as TimescaleDB requires."""
+
+    __tablename__ = "system_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True, server_default=func.now())
+    event_type: Mapped[str] = mapped_column(String(40), index=True)
+    severity: Mapped[str] = mapped_column(String(10))  # INFO | WARN | ERROR
+    message: Mapped[str] = mapped_column(Text)
+    details: Mapped[dict | None] = mapped_column(JSONB)
+
+
+Index("ix_candles_trading_date", Candle.trading_date)
