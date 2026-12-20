@@ -6,7 +6,7 @@ Paper-only research and paper-trading platform for NIFTY and BANKNIFTY intraday 
 - Design: [docs/QuantEdge_HLD.md](docs/QuantEdge_HLD.md)
 - Strategy rules: [docs/STRATEGY_RULEBOOK.md](docs/STRATEGY_RULEBOOK.md) (v0.16.0)
 
-**Status: Phase 3 (strategy engine).** Live FYERS index feed with 5-minute candles, coverage-aware history backfill, daily market context, and all 15 rulebook strategies (`docs/STRATEGY_RULEBOOK.md` v0.17) running on final candles. Signals are stored with reason codes and shown on the Signals page; every strategy starts disabled and is switched on under Settings → Strategies. Signals are not orders: option selection, the risk engine, backtesting and paper trading arrive in Phases 4–6.
+**Status: Phase 4 (options and risk).** Live FYERS index feed with 5-minute candles, coverage-aware history backfill, daily market context, all 15 rulebook strategies (`docs/STRATEGY_RULEBOOK.md` v0.17) on final candles, and for every confirmed live signal: option contract selection from the live chain, long-option and credit-spread setups with charges, and a risk-engine decision (₹500 per trade, ₹1,000 per day, 2 trades per day). Setups and decisions show on the Signals page; the risk state on the Control Center. Nothing is ordered: backtesting and paper trading arrive in Phases 5–6.
 
 ## Requirements
 
@@ -54,7 +54,9 @@ If port 8080 is taken, set `DASHBOARD_PORT`, `DASHBOARD_URL` and `FYERS_REDIRECT
 
 | Replay strategies over stored days (enabled strategies; `--research` runs all 15 and flags the signals) | `docker compose run --rm backend-api python -m app.cli signals --date 2026-12-18 --days 30 --research --no-store` |
 
-While the market is open, the scheduler re-runs the enabled strategies one minute after each 5-minute candle closes and stores new signals (mode `LIVE`). `--no-store` prints signals without saving them; a stored signal is never stored twice (spec §9.1).
+| Price hypothetical setups on the live option chain (what a 0.1/0.2/0.3% spot stop costs per lot; not stored) | `docker compose run --rm backend-api python -m app.cli option-setup --stop-pct 0.1 0.2 0.3` |
+
+While the market is open, the scheduler re-runs the enabled strategies one minute after each 5-minute candle closes and stores new signals (mode `LIVE`); each new confirmed signal from an enabled strategy is then priced on the live option chain and checked by the risk engine (spec §10.4, §11.4). `--no-store` prints signals without saving them; a stored signal is never stored twice (spec §9.1).
 
 The feasibility run stores 30 days of 5-minute spot candles, then ATM ±1 strike CE and PE for each `--expiry`. It stops at `--max-option-requests` (default 6), because FYERS Standard allows only 10 expired-contract intraday requests a day; on Prime, raise it freely. Reports go to `data/reports/`.
 

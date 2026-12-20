@@ -143,6 +143,54 @@ def cmd_signals(args: argparse.Namespace) -> None:
     print(json.dumps({"summary": dict(sorted(totals.items()))}))
 
 
+def cmd_option_setup(args: argparse.Namespace) -> None:
+    """Price hypothetical setups on the live chain (no signal, nothing stored): what does a spot stop of
+    N% cost per lot right now, and would the risk engine allow it?"""
+    from decimal import Decimal
+
+    from app.db.session import session_scope
+    from app.options.service import (
+        current_health,
+        day_risk,
+        fetch_chain,
+        fyers_fetcher,
+        limits_for,
+        setup_params,
+    )
+    from app.options.setups import build_credit_spread, build_long_option
+    from app.risk.engine import evaluate
+    from app.settings.service import get_active
+
+    now = now_utc()
+    with session_scope() as db:
+        _, config = get_active(db)
+        fetcher = fyers_fetcher(db)
+        if fetcher is None:
+            raise SystemExit("FYERS is not connected")
+        p = setup_params(config)
+        day = day_risk(db, now.astimezone(IST).date(), config)
+        limits = limits_for(day, config)
+        health = current_health(db, now)
+        for und in args.underlying:
+            chain = fetch_chain(db, und, now.astimezone(IST).date(), config, fetcher)
+            for pct in args.stop_pct:
+                for direction in ("LONG", "SHORT"):
+                    sign = -1 if direction == "LONG" else 1
+                    stop = chain.spot * (1 + sign * Decimal(str(pct)) / 100)
+                    target = chain.spot * (1 - sign * Decimal(str(pct)) * 2 / 100)
+                    for st in (build_long_option(chain, direction, stop, target, p, now),
+                               build_credit_spread(chain, direction, p, now)):
+                        dec = evaluate(st, day, limits, health, day.start_capital)
+                        print(json.dumps({"underlying": und, "expiry": chain.expiry.isoformat(),
+                                          "spot": str(chain.spot), "direction": direction, "spot_stop_pct": pct,
+                                          "structure": st.structure, "setup_reasons": st.reasons,
+                                          "entry": str(st.entry_premium), "stop": str(st.stop_premium),
+                                          "lot_size": st.lot_size,
+                                          "one_lot_risk": str(dec.one_lot_risk) if dec.one_lot_risk else None,
+                                          "allowed": dec.allowed, "lots": dec.lots, "risk_reasons": dec.reasons,
+                                          "iv": st.pricing.get("iv")}))
+
+
 def main(argv: list[str] | None = None) -> None:
     configure_logging(get_settings().log_level)
     p = argparse.ArgumentParser(prog="app.cli")
@@ -174,6 +222,10 @@ def main(argv: list[str] | None = None) -> None:
     g.add_argument("--no-store", action="store_true", help="print only; do not store signals")
     g.add_argument("--verbose", action="store_true", help="print data-quality notes per day")
     g.set_defaults(func=cmd_signals)
+    q = sub.add_parser("option-setup", help="price hypothetical setups on the live option chain (not stored)")
+    q.add_argument("--underlying", nargs="+", default=["NIFTY", "BANKNIFTY"], choices=["NIFTY", "BANKNIFTY"])
+    q.add_argument("--stop-pct", nargs="+", type=float, default=[0.1, 0.2, 0.3])
+    q.set_defaults(func=cmd_option_setup)
     f = sub.add_parser("feasibility", help="Phase 0 history feasibility check")
     f.add_argument("--spot-days", type=int, default=30)
     f.add_argument("--expiry", action="append",

@@ -91,4 +91,61 @@ export interface SignalRow {
   mode: string;
   research: boolean;
   rule_versions: Record<string, string>;
+  risk?: "ALLOWED" | "REJECTED" | null;
+  selected_structure?: string | null;
 }
+
+export interface RiskStatus {
+  trading_date: string;
+  state: string;
+  data_guard_reasons: string[];
+  start_capital: string;
+  per_trade_cap: string;
+  daily_loss_limit: string;
+  max_trades: number;
+  opened_trades: number;
+  daily_net_pnl: string;
+  open_risk: string;
+  remaining_daily_risk: string;
+  locks: string[];
+  manual_pause: boolean;
+  health: { feed_ok: boolean; broker_ok: boolean; master_ok: boolean; market_open: boolean };
+}
+
+export interface SetupLeg { side: string; fill: string; symbol: string; strike: string; option_type: string; bid: string | null; ask: string | null }
+
+export interface OptionSetupOut {
+  id: string;
+  structure: string;
+  mode: string;
+  valid: boolean;
+  selected: boolean;
+  reasons: string[];
+  expiry: string | null;
+  spot: string | null;
+  lot_size: number;
+  entry_premium: string | null;
+  stop_premium: string | null;
+  target_premium: string | null;
+  breakeven: string | null;
+  legs: SetupLeg[];
+  pricing: Record<string, unknown>;
+  per_lot?: { risk: string; capital: string; premium_at_risk: string | null; charges: Record<string, string | boolean> };
+  chain_error?: string;
+}
+
+export interface RiskEventOut {
+  ts: string;
+  option_setup_id: string | null;
+  allowed: boolean;
+  lots: number;
+  risk_inr: string | null;
+  reasons: string[];
+  state: string;
+  per_trade_cap: string;
+  remaining_daily_risk: string;
+  one_lot_risk: string | null;
+  structure: string;
+}
+
+export interface SignalDetail { signal: SignalRow; option_setups: OptionSetupOut[]; risk_events: RiskEventOut[] }

@@ -256,3 +256,71 @@ class StrategySignal(Base):
     context_version: Mapped[str] = mapped_column(String(20))
     settings_version: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class OptionSetupRow(Base):
+    """An option structure built for a confirmed signal (spec §10.1, §16 `option_setups`): legs, premiums,
+    per-lot risk and why it is or is not tradable. Prices are the quotes seen at build time."""
+
+    __tablename__ = "option_setups"
+    __table_args__ = (UniqueConstraint("signal_id", "structure"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    signal_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("strategy_signals.id"), index=True)
+    trading_date: Mapped[date] = mapped_column(Date, index=True)
+    underlying: Mapped[str] = mapped_column(String(20))
+    structure: Mapped[str] = mapped_column(String(20))
+    mode: Mapped[str] = mapped_column(String(24))
+    valid: Mapped[bool] = mapped_column()
+    selected: Mapped[bool] = mapped_column(default=False)  # the setup the risk engine allowed, if any
+    reasons: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    expiry: Mapped[date | None] = mapped_column(Date, nullable=True)
+    lot_size: Mapped[int] = mapped_column(Integer, default=0)
+    entry_premium: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    stop_premium: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    risk_per_lot: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    spot: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    chain_fetched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    payload: Mapped[dict] = mapped_column(JSONB)  # OptionSetup.as_dict(): legs, pricing, charges, liquidity
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class RiskEvent(Base):
+    """Every risk-engine decision (spec §11, §16 `risk_events`): allowed or rejected, lots, remaining budget."""
+
+    __tablename__ = "risk_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    trading_date: Mapped[date] = mapped_column(Date, index=True)
+    signal_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("strategy_signals.id"), nullable=True,
+                                                        index=True)
+    option_setup_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("option_setups.id"), nullable=True)
+    allowed: Mapped[bool] = mapped_column()
+    lots: Mapped[int] = mapped_column(Integer, default=0)
+    risk_inr: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    state: Mapped[str] = mapped_column(String(24))
+    reasons: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    remaining_daily_risk: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    per_trade_cap: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    details: Mapped[dict] = mapped_column(JSONB)
+
+
+class DailyRiskState(Base):
+    """One row per trading day (spec §16 `daily_risk_state`). Positions arrive in Phase 6; until then the
+    counters stay at zero and the row records the day's start capital and any lock or pause."""
+
+    __tablename__ = "daily_risk_state"
+
+    trading_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    start_capital: Mapped[Decimal] = mapped_column(Numeric(16, 2))
+    opened_trades: Mapped[int] = mapped_column(Integer, default=0)
+    realized_pnl: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    unrealized_pnl: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    charges: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    open_risk: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    capital_in_use: Mapped[Decimal] = mapped_column(Numeric(16, 2), default=0)
+    locks: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    manual_pause: Mapped[bool] = mapped_column(default=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(),
+                                                 onupdate=func.now())

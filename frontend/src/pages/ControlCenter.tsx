@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import type { SettingsOut, SystemHealth } from "../lib/api";
+import type { RiskStatus, SettingsOut, SystemHealth } from "../lib/api";
 import { useApi } from "../lib/useApi";
 import { Status } from "../components/Status";
 
@@ -46,6 +46,27 @@ function MarketsCard() {
   );
 }
 
+function RiskStateCard() {
+  const { data, error } = useApi<RiskStatus>("/risk/status", 15_000);
+  return (
+    <section className="card">
+      <h2>Risk engine {data && <Status value={data.state.toLowerCase()} />}</h2>
+      {error && <p className="error">{error}</p>}
+      {data && (
+        <dl>
+          <dt>Trading date</dt><dd>{data.trading_date}</dd>
+          <dt>Trades opened</dt><dd>{data.opened_trades} of {data.max_trades}</dd>
+          <dt>Cap per trade</dt><dd>₹{data.per_trade_cap}</dd>
+          <dt>Budget left today</dt><dd>₹{data.remaining_daily_risk} of ₹{data.daily_loss_limit}</dd>
+          <dt>Net P&amp;L today</dt><dd>₹{data.daily_net_pnl}</dd>
+          {data.data_guard_reasons.length > 0 && (<><dt>Data guard</dt><dd className="small">{data.data_guard_reasons.join(", ").replaceAll("_", " ").toLowerCase()}</dd></>)}
+        </dl>
+      )}
+      <p className="muted small">Positions open in Phase 6; until then the engine only approves or rejects setups.</p>
+    </section>
+  );
+}
+
 export function ControlCenter() {
   const settings = useApi<SettingsOut>("/settings");
   const health = useApi<SystemHealth>("/health", 30_000);
@@ -55,9 +76,10 @@ export function ControlCenter() {
   return (
     <>
       <h1>Control Center</h1>
-      <p className="lead">Signals and paper positions are not running yet: they arrive in Phases 3–6.</p>
+      <p className="lead">Strategies, option setups and the risk engine are running. Paper positions arrive in Phase 6.</p>
       <div className="grid">
         <MarketsCard />
+        <RiskStateCard />
         <section className="card">
           <h2>Risk limits</h2>
           {settings.error && <p className="error">{settings.error}</p>}

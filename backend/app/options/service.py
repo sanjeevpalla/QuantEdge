@@ -1,0 +1,242 @@
+"""Options and risk service (DB + FYERS layer): confirmed signal -> option setups -> risk decision -> stored.
+
+Phase 4 stops at the decision: no paper order is placed (that is Phase 6). An allowed setup is marked
+`selected`; nothing counts as an opened trade yet.
+"""
+
+import json
+from collections.abc import Callable
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+
+from redis import Redis
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.broker.fyers.auth import active_token
+from app.broker.fyers.quotes import FyersQuoteClient
+from app.core.clock import IST, in_regular_session, now_utc
+from app.core.config import get_settings
+from app.db.models import (
+    DailyRiskState,
+    Instrument,
+    InstrumentMasterSnapshot,
+    InstrumentVersion,
+    OptionSetupRow,
+    RiskEvent,
+    StrategySignal,
+)
+from app.market_data.backfill import SPOT_SYMBOLS
+from app.options.chain import ChainSnapshot, ContractInfo, parse_fyers_chain, select_expiry
+from app.options.setups import (
+    QUOTE_UNAVAILABLE,
+    SIGNAL_INCOMPLETE,
+    SIGNAL_STALE,
+    OptionSetup,
+    SetupParams,
+    build_credit_spread,
+    build_long_option,
+    signal_age_ok,
+)
+from app.risk.engine import DayRisk, Health, RiskDecision, RiskLimits, RiskState, evaluate
+from app.settings.schema import AppConfig
+from app.settings.service import get_active
+
+ChainFetcher = Callable[[str, date, int], dict]
+
+
+def setup_params(config: AppConfig) -> SetupParams:
+    o, m = config.options, config.market
+    h, mi = map(int, m.square_off_time.split(":"))
+    return SetupParams(
+        strike_selection=o.default_strike_selection, spread_short_strike=o.spread_short_strike,
+        spread_width_strikes=o.spread_width_strikes, max_bid_ask_spread_pct=Decimal(str(o.max_bid_ask_spread_pct)),
+        min_open_interest=o.min_open_interest, min_volume=o.min_volume,
+        min_premium=Decimal(str(o.min_premium_inr)), max_premium=Decimal(str(o.max_premium_inr)),
+        max_quote_age_seconds=o.max_quote_age_seconds, entry_slippage_ticks=o.entry_slippage_ticks,
+        min_stop_to_spread_multiple=Decimal(str(o.min_stop_to_spread_multiple)),
+        gap_buffer_pct_of_stop=Decimal(config.risk.slippage_gap_buffer_pct_of_stop),
+        risk_free_rate_pct=Decimal(str(o.risk_free_rate_pct)),
+        brokerage_per_order=Decimal(str(o.brokerage_per_order_inr)), square_off=time(h, mi),
+        reprice_at_square_off=o.reprice_stop_at_square_off)
+
+
+# ---- instruments and chain ---------------------------------------------------------------------------------
+def listed_expiries(db: Session, underlying: str, today: date) -> list[date]:
+    return list(db.scalars(select(Instrument.expiry).where(
+        Instrument.underlying == underlying, Instrument.instrument_type == "OPT", Instrument.expiry >= today)
+        .distinct().order_by(Instrument.expiry)))
+
+
+def contracts_for(db: Session, underlying: str, expiry: date) -> dict[str, ContractInfo]:
+    """provider_symbol -> contract facts, from the current instrument-master version."""
+    rows = db.execute(select(Instrument, InstrumentVersion).join(
+        InstrumentVersion, InstrumentVersion.instrument_id == Instrument.id).where(
+        Instrument.underlying == underlying, Instrument.instrument_type == "OPT", Instrument.expiry == expiry,
+        InstrumentVersion.provider == "FYERS", InstrumentVersion.valid_to.is_(None)))
+    return {v.provider_symbol: ContractInfo(i.contract_key, v.provider_symbol, i.underlying, i.expiry, i.strike,
+                                            i.option_type, v.lot_size, v.tick_size) for i, v in rows}
+
+
+def fyers_fetcher(db: Session) -> ChainFetcher | None:
+    token = active_token(db)
+    if not token:
+        return None
+    s = get_settings()
+    client = FyersQuoteClient(s.fyers_client_id, token, s.data_dir / "logs" / "fyers")
+    return lambda und, expiry, n: client.option_chain(SPOT_SYMBOLS[und], expiry, n)
+
+
+def fetch_chain(db: Session, underlying: str, today: date, config: AppConfig, fetcher: ChainFetcher,
+                fetched_at: datetime | None = None) -> ChainSnapshot:
+    expiry = select_expiry(listed_expiries(db, underlying, today), today, config.options.min_days_to_expiry)
+    if expiry is None:
+        raise ValueError(f"no listed {underlying} expiry in the instrument master")
+    payload = fetcher(underlying, expiry, config.options.chain_strike_count)
+    return parse_fyers_chain(payload, contracts_for(db, underlying, expiry), underlying, expiry,
+                             fetched_at or now_utc())
+
+
+# ---- risk state --------------------------------------------------------------------------------------------
+def day_risk(db: Session, d: date, config: AppConfig) -> DayRisk:
+    """Today's risk row, created on first use with start-of-day capital = initial capital + all earlier days'
+    net P&L (spec §3: caps are a share of start-of-day capital/equity)."""
+    row = db.get(DailyRiskState, d)
+    if row is None:
+        prior = db.execute(select(func.coalesce(func.sum(DailyRiskState.realized_pnl - DailyRiskState.charges), 0))
+                           .where(DailyRiskState.trading_date < d)).scalar_one()
+        row = DailyRiskState(trading_date=d, start_capital=Decimal(config.capital.initial_capital_inr) + prior,
+                             opened_trades=0, realized_pnl=0, unrealized_pnl=0, charges=0, open_risk=0,
+                             capital_in_use=0, locks=[], manual_pause=False)
+        db.add(row)
+        db.flush()
+    return DayRisk(d, Decimal(row.start_capital), row.opened_trades, Decimal(row.realized_pnl),
+                   Decimal(row.unrealized_pnl), Decimal(row.charges), Decimal(row.open_risk),
+                   Decimal(row.capital_in_use), frozenset(row.locks), row.manual_pause)
+
+
+def limits_for(day: DayRisk, config: AppConfig) -> RiskLimits:
+    r = config.risk
+    return RiskLimits.from_pcts(day.start_capital, r.max_risk_per_trade_pct, r.max_daily_loss_pct,
+                                r.max_trades_per_day, config.options.max_lots)
+
+
+def current_health(db: Session, now: datetime) -> Health:
+    s = get_settings()
+    try:
+        raw = Redis.from_url(s.redis_url, socket_timeout=2).get("feed:status")
+        feed_ok = bool(raw) and json.loads(raw).get("state") == "LIVE"
+    except Exception:  # noqa: BLE001 - an unreachable Redis means the feed state is unknown
+        feed_ok = False
+    snap = db.scalar(select(func.max(InstrumentMasterSnapshot.snapshot_date)))
+    return Health(feed_ok=feed_ok, broker_ok=active_token(db) is not None,
+                  master_ok=snap == now.astimezone(IST).date(),
+                  market_open=now.astimezone(IST).weekday() < 5 and in_regular_session(now))
+
+
+def persist_locks(db: Session, day: DayRisk, limits: RiskLimits) -> None:
+    locked = day.with_locks(limits).locked
+    row = db.get(DailyRiskState, day.trading_date)
+    if row is not None and set(row.locks) != set(locked):
+        row.locks = sorted(locked)
+
+
+# ---- the pipeline ------------------------------------------------------------------------------------------
+def build_setups(sig: StrategySignal, chain: ChainSnapshot | None, config: AppConfig,
+                 now: datetime) -> list[OptionSetup]:
+    p = setup_params(config)
+    d = now.astimezone(IST).date()
+    out: list[OptionSetup] = []
+    for mode in config.options.modes:
+        if chain is None:
+            st = OptionSetup("LONG_CALL" if sig.direction == "LONG" else "LONG_PUT", mode, d, sig.underlying,
+                             None, None, reasons=[QUOTE_UNAVAILABLE])
+            if mode == "DEFINED_RISK_SELLING":
+                st.structure = "BULL_PUT_SPREAD" if sig.direction == "LONG" else "BEAR_CALL_SPREAD"
+        elif mode == "BUY_OPTIONS":
+            target = Decimal(sig.targets[0]["price"]) if sig.targets else None
+            st = build_long_option(chain, sig.direction, Decimal(sig.stop), target, p, now)
+        else:
+            st = build_credit_spread(chain, sig.direction, p, now)
+        out.append(st)
+    return out
+
+
+def prepare_signal(db: Session, sig: StrategySignal, fetcher: ChainFetcher | None, now: datetime | None = None,
+                   health: Health | None = None) -> list[RiskDecision]:
+    """Build every configured setup for one confirmed signal, run the risk engine on each in mode order and
+    store setups and decisions. The first allowed setup is selected; later ones are still evaluated and
+    stored so the journal shows why each structure was or was not tradable."""
+    now = now or now_utc()
+    version, config = get_active(db)
+    d = now.astimezone(IST).date()
+    reasons_common: list[str] = []
+    if sig.direction is None or sig.stop is None:
+        reasons_common.append(SIGNAL_INCOMPLETE)
+    candle_close = sig.candle_ts + timedelta(minutes=5)
+    if not signal_age_ok(candle_close, now, config.options.max_signal_age_seconds):
+        reasons_common.append(SIGNAL_STALE)
+    chain, chain_error = None, None
+    if not reasons_common and fetcher is not None:
+        try:
+            chain = fetch_chain(db, sig.underlying, d, config, fetcher, fetched_at=now)
+        except Exception as exc:  # noqa: BLE001 - recorded as QUOTE_UNAVAILABLE, never retried with old data
+            chain_error = str(exc)[:300]
+    setups = build_setups(sig, chain, config, now) if sig.direction else []
+    for st in setups:
+        st.reasons = list(dict.fromkeys(reasons_common + st.reasons))
+    day = day_risk(db, d, config)
+    limits = limits_for(day, config)
+    health = health or current_health(db, now)
+    enabled = sig.strategy_id in config.strategies.enabled and not sig.research
+    decisions: list[RiskDecision] = []
+    selected = False
+    for st in setups:
+        dec = evaluate(st, day, limits, health, day.start_capital, strategy_enabled=enabled)
+        row = OptionSetupRow(signal_id=sig.id, trading_date=d, underlying=sig.underlying, structure=st.structure,
+                             mode=st.mode, valid=st.valid, selected=dec.allowed and not selected,
+                             reasons=st.reasons, expiry=st.expiry, lot_size=st.lot_size,
+                             entry_premium=st.entry_premium, stop_premium=st.stop_premium,
+                             risk_per_lot=st.risk_for(1) if st.valid else None, spot=st.spot,
+                             chain_fetched_at=chain.fetched_at if chain else None,
+                             payload=st.as_dict() | ({"chain_error": chain_error} if chain_error else {}))
+        db.add(row)
+        db.flush()
+        db.add(RiskEvent(trading_date=d, signal_id=sig.id, option_setup_id=row.id, allowed=dec.allowed,
+                         lots=dec.lots, risk_inr=dec.risk_inr, state=dec.state.value, reasons=list(dec.reasons),
+                         remaining_daily_risk=dec.remaining_daily_risk, per_trade_cap=dec.per_trade_cap,
+                         details=dec.as_dict() | {"settings_version": version, "structure": st.structure}))
+        selected = selected or dec.allowed
+        decisions.append(dec)
+    persist_locks(db, day, limits)
+    db.flush()
+    return decisions
+
+
+def pending_signals(db: Session, d: date) -> list[StrategySignal]:
+    """Today's confirmed, non-research signals that have no option setup yet."""
+    done = select(OptionSetupRow.signal_id)
+    return list(db.scalars(select(StrategySignal).where(
+        StrategySignal.trading_date == d, StrategySignal.status == "CONFIRMED",
+        StrategySignal.research.is_(False), StrategySignal.id.not_in(done)).order_by(StrategySignal.candle_ts)))
+
+
+def risk_status(db: Session, now: datetime | None = None) -> dict:
+    now = now or now_utc()
+    _, config = get_active(db)
+    d = now.astimezone(IST).date()
+    day = day_risk(db, d, config)
+    limits = limits_for(day, config)
+    health = current_health(db, now)
+    state = day.state(limits, health)
+    return {
+        "trading_date": d.isoformat(), "state": state.value,
+        "data_guard_reasons": health.reasons() if state == RiskState.DATA_GUARD else [],
+        "start_capital": str(day.start_capital), "per_trade_cap": str(limits.per_trade_cap),
+        "daily_loss_limit": str(limits.daily_loss_limit), "max_trades": limits.max_trades,
+        "opened_trades": day.opened_trades, "daily_net_pnl": str(day.daily_net_pnl),
+        "open_risk": str(day.open_risk), "remaining_daily_risk": str(day.remaining_daily_risk(limits)),
+        "locks": sorted(day.with_locks(limits).locked), "manual_pause": day.manual_pause,
+        "health": {"feed_ok": health.feed_ok, "broker_ok": health.broker_ok, "master_ok": health.master_ok,
+                   "market_open": health.market_open},
+    }

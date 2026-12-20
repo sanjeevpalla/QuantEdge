@@ -76,12 +76,43 @@ class MarketSection(_Strict):
 
 
 class OptionsSection(_Strict):
+    """Spec §10.3. Modes are tried in the listed order; the first setup the risk engine allows is selected."""
+
     modes: list[Literal["BUY_OPTIONS", "DEFINED_RISK_SELLING"]] = Field(
         default_factory=lambda: ["BUY_OPTIONS", "DEFINED_RISK_SELLING"], min_length=1)
     default_strike_selection: Literal["ATM", "ITM1", "OTM1"] = "ATM"
     expiry_selection: Literal["NEAREST_VALID_LISTED"] = "NEAREST_VALID_LISTED"
+    min_days_to_expiry: int = Field(0, ge=0, le=7)
     require_live_bid_ask: Literal[True] = True
     max_quote_age_seconds: int = Field(5, ge=1, le=30)
+    max_bid_ask_spread_pct: float = Field(3.0, gt=0, le=20)
+    min_open_interest: int = Field(50_000, ge=0)
+    min_volume: int = Field(50_000, ge=0)
+    min_premium_inr: float = Field(10, ge=0.05)
+    max_premium_inr: float = Field(1000, gt=0)
+    max_lots: int = Field(10, ge=1, le=50)
+    entry_slippage_ticks: int = Field(1, ge=0, le=20)
+    min_stop_to_spread_multiple: float = Field(2.0, ge=1, le=10)
+    reprice_stop_at_square_off: bool = True
+    risk_free_rate_pct: float = Field(6.5, ge=0, le=15)
+    brokerage_per_order_inr: float = Field(20, ge=0, le=100)
+    spread_short_strike: Literal["ATM", "OTM1"] = "ATM"
+    spread_width_strikes: int = Field(1, ge=1, le=10)
+    max_signal_age_seconds: int = Field(240, ge=60, le=900)
+    chain_strike_count: int = Field(5, ge=2, le=15)
+
+    @field_validator("modes")
+    @classmethod
+    def _unique_modes(cls, v: list[str]) -> list[str]:
+        if len(set(v)) != len(v):
+            raise ValueError("duplicate mode")
+        return v
+
+    @model_validator(mode="after")
+    def _premium_range(self) -> "OptionsSection":
+        if self.max_premium_inr <= self.min_premium_inr:
+            raise ValueError("max_premium_inr must be above min_premium_inr")
+        return self
 
 
 class AlertsSection(_Strict):
@@ -171,4 +202,4 @@ class AppConfig(_Strict):
 
 
 EDITABLE_SECTIONS = {"capital", "risk", "market", "options", "alerts", "execution", "data", "context", "strategies"}
-CONFIRM_REQUIRED = {"capital", "risk", "context", "strategies"}  # spec §14.3: risk limits and strategy rules
+CONFIRM_REQUIRED = {"capital", "risk", "options", "context", "strategies"}  # spec §14.3: risk and rules

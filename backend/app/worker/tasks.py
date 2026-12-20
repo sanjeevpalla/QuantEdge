@@ -115,4 +115,14 @@ def evaluate_strategies() -> dict:
         for und in config.market.underlyings:
             signals, notes = replay_day(db, today, und, mode="LIVE")
             out[und] = {"signals": len(signals), "notes": notes}
-        return out
+    # Phase 4: each new confirmed signal gets option setups and a risk decision (no paper order yet).
+    from app.options.service import fyers_fetcher, pending_signals, prepare_signal
+
+    with session_scope() as db:
+        fetcher = fyers_fetcher(db)
+        out["risk"] = []
+        for sig in pending_signals(db, today):
+            decisions = prepare_signal(db, sig, fetcher)
+            out["risk"].append({"signal": sig.dedupe_key, "allowed": any(d.allowed for d in decisions),
+                                "reasons": sorted({r for d in decisions for r in d.reasons})})
+    return out

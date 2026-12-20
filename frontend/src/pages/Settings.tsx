@@ -42,6 +42,7 @@ export function Settings() {
           <AlertsCard data={settings.data} onSaved={settings.setData} />
           <FixedCard />
           <ContextCard data={settings.data} onSaved={settings.setData} />
+          <OptionsCard data={settings.data} onSaved={settings.setData} />
           <StrategiesCard data={settings.data} onSaved={settings.setData} />
         </div>
       )}
@@ -285,6 +286,81 @@ function StrategiesCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: Set
         </table>
       )}
       {error && <p className="error">{error}</p>}
+    </section>
+  );
+}
+
+const OPTION_NUM_FIELDS: [string, string, number][] = [
+  ["max_lots", "Max lots per trade", 1],
+  ["min_days_to_expiry", "Min days to expiry (0 = nearest, incl. expiry day)", 1],
+  ["max_bid_ask_spread_pct", "Max bid-ask spread, % of mid", 0.1],
+  ["min_open_interest", "Min open interest (units)", 1000],
+  ["min_volume", "Min volume today (units)", 1000],
+  ["min_premium_inr", "Min premium (₹)", 1],
+  ["max_premium_inr", "Max premium (₹)", 10],
+  ["max_quote_age_seconds", "Max quote age (s)", 1],
+  ["entry_slippage_ticks", "Entry slippage (ticks)", 1],
+  ["min_stop_to_spread_multiple", "Stop must be ≥ N × bid-ask spread", 0.5],
+  ["spread_width_strikes", "Credit spread width (strikes)", 1],
+  ["brokerage_per_order_inr", "Brokerage per order (₹)", 1],
+  ["risk_free_rate_pct", "Risk-free rate for repricing (%)", 0.25],
+  ["max_signal_age_seconds", "Max signal age (s)", 30],
+];
+
+function OptionsCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: SettingsOut) => void }) {
+  const current = data.config.options as Record<string, unknown>;
+  const [form, setForm] = useState<Record<string, unknown>>(current);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => setForm(current), [current]);
+  const keys = [...OPTION_NUM_FIELDS.map(([k]) => k), "default_strike_selection", "spread_short_strike", "modes",
+    "reprice_stop_at_square_off"];
+  const diff = keys.filter((k) => JSON.stringify(form[k]) !== JSON.stringify(current[k]));
+  const modes = (form.modes as string[]) ?? [];
+
+  function toggleMode(m: string) {
+    setForm({ ...form, modes: modes.includes(m) ? modes.filter((x) => x !== m) : [...modes, m] });
+  }
+
+  async function save() {
+    const lines = diff.map((k) => `${k}: ${JSON.stringify(current[k])} → ${JSON.stringify(form[k])}`);
+    if (!window.confirm(`Change option-selection settings? They change which setups the risk engine sees.\n\n${lines.join("\n")}`)) return;
+    try {
+      const values = Object.fromEntries(diff.map((k) => [k, form[k]]));
+      onSaved(await api<SettingsOut>("/settings/options", { method: "PUT", body: { values, confirm: true } }));
+      setError(null);
+    } catch (e) { setError(errorText(e)); }
+  }
+
+  return (
+    <section className="card wide">
+      <h2>Option selection</h2>
+      <p className="muted small">
+        Spec §10.3. Modes are tried in order; the first setup the risk engine allows is selected. The long-option stop is
+        the option repriced (Black-Scholes, bid-implied volatility) at the strategy's spot stop, plus the {String((data.config.risk as Num).slippage_gap_buffer_pct_of_stop)}% gap buffer.
+      </p>
+      <div className="form-grid">
+        <label className="check"><input type="checkbox" checked={modes.includes("BUY_OPTIONS")} onChange={() => toggleMode("BUY_OPTIONS")} /> Buy options (CE/PE)</label>
+        <label className="check"><input type="checkbox" checked={modes.includes("DEFINED_RISK_SELLING")} onChange={() => toggleMode("DEFINED_RISK_SELLING")} /> Credit spreads</label>
+        <label>Strike (long options)
+          <select value={String(form.default_strike_selection)} onChange={(e) => setForm({ ...form, default_strike_selection: e.target.value })}>
+            <option>ATM</option><option>ITM1</option><option>OTM1</option>
+          </select>
+        </label>
+        <label>Short strike (spreads)
+          <select value={String(form.spread_short_strike)} onChange={(e) => setForm({ ...form, spread_short_strike: e.target.value })}>
+            <option>ATM</option><option>OTM1</option>
+          </select>
+        </label>
+        <label className="check"><input type="checkbox" checked={Boolean(form.reprice_stop_at_square_off)}
+               onChange={() => setForm({ ...form, reprice_stop_at_square_off: !form.reprice_stop_at_square_off })} /> Reprice stop with time value left at square-off (conservative)</label>
+        {OPTION_NUM_FIELDS.map(([k, label, step]) => (
+          <label key={k}>{label}
+            <input type="number" step={step} value={Number(form[k])} onChange={(e) => setForm({ ...form, [k]: Number(e.target.value) })} />
+          </label>
+        ))}
+      </div>
+      {error && <p className="error">{error}</p>}
+      <button disabled={diff.length === 0 || modes.length === 0} onClick={() => void save()}>Save option settings</button>
     </section>
   );
 }

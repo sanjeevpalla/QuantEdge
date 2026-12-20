@@ -182,6 +182,70 @@ def test_market_context_candles_and_coverage(client):
 
 
 # Runs last: it locks the test account.
+def test_options_and_risk_pipeline(client):
+    """Confirmed signal -> option setups -> risk decisions stored; detail and status routes (spec §10-§11)."""
+    from datetime import UTC, date, datetime, timedelta
+    from decimal import Decimal
+
+    from sqlalchemy import select
+
+    from app.db.models import Instrument, InstrumentVersion, OptionSetupRow, RiskEvent, StrategySignal
+    from app.db.session import session_scope
+    from app.options.service import pending_signals, prepare_signal
+    from app.risk.engine import Health
+
+    now = datetime(2026, 12, 21, 4, 1, tzinfo=UTC)  # 09:31 IST
+    expiry = date(2026, 12, 22)
+    rows = []
+    with session_scope() as db:
+        for k in (25600, 25650, 25700, 25750, 25800):
+            for ot in ("CE", "PE"):
+                sym = f"NSE:NIFTY26D22{k}{ot}"
+                inst = Instrument(contract_key=f"NSE:NIFTY:OPT:{expiry}:{k}:{ot}", exchange="NSE", underlying="NIFTY",
+                                  instrument_type="OPT", expiry=expiry, strike=Decimal(k), option_type=ot)
+                db.add(inst)
+                db.flush()
+                db.add(InstrumentVersion(instrument_id=inst.id, provider="FYERS", provider_symbol=sym, lot_size=65,
+                                         tick_size=Decimal("0.05"), valid_from=date(2026, 12, 1)))
+                tv = 60 - 0.3 * abs(k - 25710)
+                price = (max(25710 - k, 0) if ot == "CE" else max(k - 25710, 0)) + tv
+                rows.append({"strike_price": k, "option_type": ot, "symbol": sym, "bid": round(price, 1),
+                             "ask": round(price, 1) + 0.5, "ltp": price, "oi": 2_000_000, "volume": 5_000_000})
+        sig = StrategySignal(dedupe_key="test|NIFTY|S01@0.2.0|LONG|x", trading_date=date(2026, 12, 21),
+                             underlying="NIFTY", strategy_id="S01", strategy_ids=["S01"],
+                             rule_versions={"S01": "0.2.0"},
+                             status="CONFIRMED", direction="LONG", candle_ts=now - timedelta(minutes=6),
+                             candle_number=3, entry=Decimal("25710"), stop=Decimal("25690"),
+                             targets=[{"name": "2R", "price": "25750", "r_multiple": "2"}], reason_codes=[], flags=[],
+                             explanation="test", payload={}, mode="LIVE", research=False, context_version="1.1.0",
+                             settings_version=1)
+        db.add(sig)
+        db.flush()
+        payload = {"s": "ok", "data": {"optionsChain": [{"strike_price": -1, "option_type": "", "ltp": 25710}, *rows]}}
+        assert [s.id for s in pending_signals(db, date(2026, 12, 21))] == [sig.id]
+        decisions = prepare_signal(db, sig, lambda und, exp, n: payload, now=now,
+                                   health=Health(True, True, True, True))
+        assert len(decisions) == 2  # BUY_OPTIONS then DEFINED_RISK_SELLING
+        sig_id = sig.id
+        assert pending_signals(db, date(2026, 12, 21)) == []
+        setups = db.scalars(select(OptionSetupRow).where(OptionSetupRow.signal_id == sig_id)).all()
+        assert {s.structure for s in setups} == {"LONG_CALL", "BULL_PUT_SPREAD"}
+        assert all(s.valid for s in setups) and all(s.risk_per_lot > 0 for s in setups)
+        events = db.scalars(select(RiskEvent).where(RiskEvent.signal_id == sig_id)).all()
+        assert len(events) == 2
+        # S01 is not enabled in Settings, so nothing may be allowed.
+        assert not any(e.allowed for e in events)
+        assert all("STRATEGY_NOT_ENABLED" in e.reasons for e in events)
+    _login(client)
+    r = client.get(f"/api/v1/signals/{sig_id}")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert len(body["option_setups"]) == 2 and len(body["risk_events"]) == 2
+    assert body["option_setups"][0]["per_lot"]["risk"]
+    r = client.get("/api/v1/risk/status")
+    assert r.status_code == 200 and r.json()["per_trade_cap"] == "500.00"
+
+
 def test_lockout_after_repeated_failures(client):
     for _ in range(5):
         client.post("/api/v1/auth/login", json={"username": "owner", "password": "wrong-password-x"})

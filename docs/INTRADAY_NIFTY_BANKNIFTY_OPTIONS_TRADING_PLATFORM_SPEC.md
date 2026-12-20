@@ -1,7 +1,7 @@
 # NIFTY & BANKNIFTY Intraday Options Trading Platform
 ## Product, Architecture and Implementation Specification
 
-**Document version:** 1.4  
+**Document version:** 1.5  
 **Status:** Implementation baseline for Claude  
 **V1 deployment target:** Local Windows development machine using Docker Desktop  
 **Primary broker/API:** FYERS API v3  
@@ -12,6 +12,7 @@
 
 | Version | Change |
 |---|---|
+| 1.5 | Options and risk (Phase 4): §10.4 records how the option stop is modelled (Black-Scholes repricing at the spot stop, bid-implied volatility, time value left at square-off), the dated charge schedule, liquidity defaults, mode order and the spread margin estimate; §11.4 records what is stored (`option_setups`, `risk_events`, `daily_risk_state`) and the reason codes; §22 item 11 records the measured effect of the ₹500 cap at current lot sizes. |
 | 1.4 | Strategy engine (Phase 3, §9): statuses `REJECTED` (a trigger that failed a shared check) and `SUPPRESSED` (engine conflict rule) added; signals are stored in `strategy_signals` with reason codes; merged same-direction setups share one dedupe key (§9.1); cross-index mode `CUSTOM` for strategies with their own rule (§9.2); strategy parameters live in versioned YAML rulebook files and feature flags in Settings (§9.3); the trading session stays 09:15–15:30 IST and post-15:30 index bars are reference-only (§9.4). |
 | 1.3 | Historical data storage (§16.1): `data_coverage` records what was downloaded per provider, contract and trading day so backfills never re-request data already held; `data_reconciliations` records which provider is canonical for each contract-day and how sources were compared; candles keep one row per provider; TimescaleDB chunking, compression and retention policies; raw provider responses archived under `./data/raw`. Config block `data:` (§21) and tests (§18) added. |
 | 1.2 | Long-option risk is now stop-based: the ₹500 per-trade cap is the loss at the stop, not the premium paid. The premium outlay is checked against capital as a separate limit. Added slippage/gap buffer (user-approved default: 20% of the stop distance), stop-overrun tracking and reporting (§3.1, §11.1, §11.2, §12.2, §13, §18). Credit-spread risk stays width-based (user decision, §22 item 9); spreads may not use a stop-based model. Removed the VPS reference from §22 (V1 is local-only). Added §7.3.1: survey of expired-option data providers and the V1 provider decision (FYERS Prime primary, ICICI Breeze secondary, Dhan rolling fallback) with a `HistoricalOptionsDataAdapter` interface. |
@@ -533,6 +534,18 @@ The spot strategy generates direction and an underlying invalidation/target. The
 
 Provide settings for: strategy mode (`BUY_OPTIONS`, `DEFINED_RISK_SELLING`, `BOTH`), expiry preference, strike selection (`ATM`, `1_ITM`, `1_OTM`, etc.), max spread percentage/absolute width, minimum volume/OI, maximum quote age, allowed option premium range, max lots, and square-off time. Defaults must be conservative and visible.
 
+### 10.4 Implementation decisions (Phase 4)
+
+- **Contract discovery.** The expiry is the nearest listed expiry in the instrument master at least `min_days_to_expiry` days away (default 0: the expiry day itself is eligible). Live quotes come from one FYERS option-chain call (`/options-chain-v3`, market data only) and are mapped to `contract_key` through the current `instrument_versions` row; a quoted symbol the master does not know is ignored and listed as unmapped. A zero bid or ask is recorded as missing, never as a price.
+- **Strike.** ATM is the listed strike nearest the spot (a tie goes to the lower strike); ITM1/OTM1 are one listed strike away. Credit spreads sell the ATM (or OTM1) strike and buy the wing `spread_width_strikes` strikes further out of the money.
+- **Liquidity (defaults, all in Settings → Option selection).** Two-sided quote no older than 5 s, bid-ask spread ≤ 3% of mid, open interest ≥ 50,000 and day volume ≥ 50,000 units, long premium between ₹10 and ₹1,000. Every leg of a spread must pass.
+- **Fills.** Buy at the ask plus one tick, sell at the bid less one tick, rounded to the contract tick (entry up, stop down).
+- **Option stop (§10.1 step 6).** The option is repriced with Black-Scholes at the strategy's spot stop. Volatility is implied from the live **bid** (the lower implied volatility gives a lower stop premium, so more counted risk). Time to expiry is taken at the day's square-off time, capped at now, so the time value the position can lose before the stop is hit is counted. Half the current bid-ask spread is subtracted (bid-side exit). The 20% gap buffer is added on top. A stop closer than 2 × the bid-ask spread is rejected (`STOP_INSIDE_SPREAD`). Delta × spot is never used. The setting `reprice_stop_at_square_off` can switch the time basis to "now".
+- **Charges.** A dated schedule (`app/options/charges.py`), so each trade date uses the rates then in force: brokerage per executed order (setting, default ₹20; FYERS Prime is lower), STT 0.15% of sell-side premium from 2026-04-01 (0.10% before), NSE transaction charge 0.03553%, clearing 0.009%, SEBI ₹10/crore, IPFT ₹0.01/crore, stamp duty 0.003% of buy-side premium, GST 18% on brokerage and fees. Source: fyers.in/charges-list (2026-12-15). Dates older than the oldest schedule are flagged approximate.
+- **Spreads.** Maximum loss = (width − net credit) × quantity + charges, with charges for four orders at the maximum-loss close. The margin estimate is the full width × quantity (conservative); the broker's SPAN margin is not queried in V1.
+- **Mode order.** `options.modes` is tried in order (default: buy options, then credit spreads). Every structure is built, risk-checked and stored; the first one the risk engine allows is marked `selected`.
+- **Stale signals.** A signal whose candle closed more than `max_signal_age_seconds` (default 240) earlier is not priced (`SIGNAL_STALE`).
+
 ## 11. Risk engine (mandatory gate)
 
 The risk engine is the only component allowed to authorize a paper position. Strategy modules cannot bypass it.
@@ -592,6 +605,14 @@ Block new trades when `daily_net_pnl <= -daily_loss_limit`. Also stop new entrie
 - `MANUAL_PAUSE`: user paused paper trading.
 
 Only the next trading session may automatically clear `TRADE_LIMIT_REACHED` and `DAILY_RISK_LOCKED`. `DATA_GUARD` clears only after feed/data health is restored. `MANUAL_PAUSE` requires user action.
+
+### 11.4 Implementation (Phase 4)
+
+The engine (`app/risk/engine.py`) is pure: day state, limits, health and a setup in; a decision out. Caps are percentages of start-of-day capital, which is initial capital plus all earlier days' net P&L. The daily budget for a new trade is the daily limit, less today's net loss (profits never enlarge it), less open risk. `TRADE_LIMIT_REACHED` and `DAILY_RISK_LOCKED` are sticky for the day. Charges count toward the daily loss. A stop overrun is booked at its full realised loss and its size recorded.
+
+Every decision is stored in `risk_events` with its reasons and the remaining budget; every setup in `option_setups` with legs, quotes, pricing inputs, per-lot risk, capital and charges; the day in `daily_risk_state`. Reason codes: `TRADE_LIMIT_REACHED`, `DAILY_RISK_LOCKED`, `MANUAL_PAUSE`, `FEED_UNHEALTHY`, `BROKER_SESSION_INVALID`, `INSTRUMENT_MASTER_STALE`, `MARKET_CLOSED`, `STRATEGY_NOT_ENABLED`, `SETUP_INVALID` (with the setup's own codes, such as `SPREAD_TOO_WIDE` or `STOP_INSIDE_SPREAD`), `RISK_OVER_TRADE_CAP`, `SPREAD_MAX_LOSS_OVER_CAP`, `RISK_OVER_DAILY_BUDGET`, `CAPITAL_EXCEEDED`, `BELOW_ONE_LOT`.
+
+Phase 4 stops at the decision. No paper order is placed and nothing counts as an opened trade until the paper engine (Phase 6) opens a position.
 
 ## 12. Backtesting engine
 
@@ -1073,6 +1094,8 @@ This is an initial config shape. Validate and refine it with Pydantic; do not as
 8. **Stop-based risk and gaps (v1.2):** Long-option risk is the planned loss at the stop. Gaps and fast markets can fill stops worse than planned, so realised losses may exceed ₹500. Mitigations: a non-zero slippage/gap buffer, bid-side stop simulation, overrun tracking, and full realised loss counted toward the daily limit.
 9. **Decided — credit-spread risk model:** V1 sizes credit spreads by width-based maximum loss only; a stop-based model for spreads is not permitted. At ₹500 per trade, most one-lot spreads will exceed the cap and be rejected, so defined-risk selling is expected to produce few trades. The risk engine must record these as `SPREAD_MAX_LOSS_OVER_CAP` rejections so the effect is visible in backtests and the journal.
 10. **Regulatory/broker conditions:** Before any future live execution phase, review current SEBI/exchange algo-trading requirements, broker API terms, static-IP requirements (if applicable), order tagging and approval processes. Do not infer that a paper-trading implementation is automatically approved for live automation.
+
+11. **Measured effect of the ₹500 cap (2026-12-20).** Priced on the live chain (Friday 18 Dec close; NIFTY lot 65, BANKNIFTY lot 30) with the §10.4 model, one ATM lot costs roughly: NIFTY ₹240–620 for a 0.1% spot stop, ₹1,100–1,500 for 0.2%, ₹2,000–2,400 for 0.3%; BANKNIFTY ₹660–810 for 0.05% and ₹1,250–1,350 for 0.1%. Credit spreads one strike wide cost about ₹1,750–2,050 per lot at maximum loss. The 30 confirmed signals of the Phase 3 replay had spot stops from 0.03% to 0.51% (median about 0.15%). So at ₹1,00,000 capital only NIFTY signals with stops of about 0.1% or less fit one lot; BANKNIFTY and spreads are rejected (`RISK_OVER_TRADE_CAP`, `SPREAD_MAX_LOSS_OVER_CAP`). This is the approved rule working as written; changing it is a user decision (capital, cap percentage, or strike policy).
 
 ## 23. Official references
 

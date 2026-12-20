@@ -58,3 +58,6 @@ th { background: #f9fafb; font-weight: 600; color: var(--muted); }
 .chart-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); padding: 2rem; text-align: center; }
 table.compact { margin-bottom: .5rem; } table.compact th, table.compact td { padding: .35rem .6rem; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 0 1rem; }
+
+tr.clickable { cursor: pointer; }
+tr.clickable:hover td { background: #f5f7fa; }
