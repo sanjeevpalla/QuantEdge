@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from app.broker.interfaces import HistoryResult, RawCandle
-from app.core.clock import expected_session_candles, ist_trading_date
+from app.core.clock import expected_session_candles, in_regular_session, ist_trading_date
 
 COMPLETE, PARTIAL, EMPTY, NOT_AVAILABLE, FAILED = "COMPLETE", "PARTIAL", "EMPTY", "NOT_AVAILABLE", "FAILED"
 FINAL_STATUSES = {COMPLETE, NOT_AVAILABLE}  # not re-requested unless forced
@@ -99,6 +99,8 @@ def split_by_day(result: HistoryResult, requested_days: list[date], now: datetim
             else:
                 out.append(DayCoverage(d, EMPTY, [], expected, None, now + RETRY_BACKOFF[EMPTY]))
             continue
-        status = COMPLETE if len(candles) >= expected else PARTIAL
+        # Only regular-session bars count: post-15:30 bars must not mask missing session bars.
+        in_session = sum(1 for c in candles if in_regular_session(c.ts))
+        status = COMPLETE if in_session >= expected else PARTIAL
         out.append(DayCoverage(d, status, candles, expected, content_hash(candles), None))
     return out

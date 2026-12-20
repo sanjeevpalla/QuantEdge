@@ -73,6 +73,6 @@ class FyersHistoryClient:
         return parse_history(self._fyers.history(data=data), symbol, timeframe)
 
     def get_contract_history(self, symbol: str, timeframe: str, start: date, end: date) -> HistoryResult:
-        """Expired F&O contract. Counts against the Standard plan's 10 intraday requests/day."""
+        """Expired F&O contract. Needs FYERS Prime for bulk use (Standard allows 10 intraday requests a day)."""
         data = self._request(symbol, timeframe, start, end) | {"include_oi": "1"}
         return parse_history(self._fyers.fno_historical_data(data), symbol, timeframe)

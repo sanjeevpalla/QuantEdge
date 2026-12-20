@@ -52,7 +52,7 @@ If port 8080 is taken, set `DASHBOARD_PORT`, `DASHBOARD_URL` and `FYERS_REDIRECT
 | Archive and load the symbol master now (also runs daily at 08:30 IST) | `docker compose run --rm backend-api python -m app.cli symbols` |
 | Data feasibility report (needs FYERS connected) | `docker compose run --rm backend-api python -m app.cli feasibility --expiry NIFTY:2026-12-15:weekly --expiry BANKNIFTY:2026-11-25:monthly` |
 
-The feasibility run stores 30 days of 5-minute spot candles, then ATM ±1 strike CE and PE for each `--expiry`. It stops at `--max-option-requests` (default 6): FYERS Standard allows only 10 expired-contract intraday requests a day. Reports go to `data/reports/`.
+The feasibility run stores 30 days of 5-minute spot candles, then ATM ±1 strike CE and PE for each `--expiry`. It stops at `--max-option-requests` (default 6), because FYERS Standard allows only 10 expired-contract intraday requests a day; on Prime, raise it freely. Reports go to `data/reports/`.
 
 ## Backups
 

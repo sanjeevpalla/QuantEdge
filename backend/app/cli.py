@@ -141,7 +141,7 @@ def main(argv: list[str] | None = None) -> None:
                    help="UNDERLYING:YYYY-MM-DD:weekly|monthly, e.g. NIFTY:2026-12-15:weekly (repeatable)")
     f.add_argument("--strikes-each-side", type=int, default=1)
     f.add_argument("--max-option-requests", type=int, default=6,
-                   help="cap on expired-contract requests (FYERS Standard allows 10/day)")
+                   help="cap on expired-contract requests (Standard: 10/day; Prime: per-minute limits)")
     f.set_defaults(func=cmd_feasibility)
     args = p.parse_args(argv)
     args.func(args)

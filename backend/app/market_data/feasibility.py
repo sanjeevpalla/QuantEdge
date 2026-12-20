@@ -1,8 +1,8 @@
 """Phase 0 data-feasibility check (spec §19 Phase 0 items 1-3).
 
 Pulls recent spot candles and a small sample of expired option contracts from FYERS, stores them with
-coverage rows, and writes a report to data/reports. Keep the option sample small: FYERS Standard allows
-only 10 expired-contract intraday requests a day.
+coverage rows, and writes a report to data/reports. On FYERS Standard keep the option sample small: it allows
+only 10 expired-contract intraday requests a day. Prime allows far more, rate-limited per minute.
 """
 
 import json

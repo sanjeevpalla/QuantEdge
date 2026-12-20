@@ -90,3 +90,14 @@ def test_contiguous_runs_split_on_gaps_and_length():
     assert contiguous_runs(days, 90) == [days[:3], days[3:]]
     long = [date(2026, 1, 1) + timedelta(days=i) for i in range(0, 120)]
     assert all((r[-1] - r[0]).days < 90 for r in contiguous_runs(long, 90))
+
+
+def test_post_close_bars_do_not_make_a_short_session_complete():
+    d1, d2 = date(2026, 12, 9), date(2026, 12, 10)
+    late = [RawCandle(datetime(2026, 12, 10, 15, 30 + 5 * i, tzinfo=IST).astimezone(UTC), Decimal(100),
+                      Decimal(101), Decimal(99), Decimal(100), 10) for i in range(3)]
+    result = HistoryResult("FYERS", "NSE:NIFTY26D1525900CE", "5m", "ok",
+                           candles=_candles(d1, 75) + _candles(d2, 72) + late)
+    days = {d.trading_date: d for d in split_by_day(result, [d1, d2], NOW)}
+    assert days[d1].status == COMPLETE
+    assert days[d2].status == PARTIAL and len(days[d2].candles) == 75  # late bars are still stored

@@ -24,6 +24,12 @@ def ist_trading_date(dt: datetime) -> date:
     return dt.astimezone(IST).date()
 
 
+def in_regular_session(dt: datetime) -> bool:
+    """True for a bar starting inside 09:15-15:30 IST. Derivatives now print bars after 15:30; those are kept
+    in storage but never count toward a complete session."""
+    return SESSION_OPEN <= dt.astimezone(IST).time() < SESSION_CLOSE
+
+
 def expected_session_candles(timeframe_minutes: int) -> int:
     """Number of candles in a full 09:15-15:30 NSE session (75 for 5-minute candles)."""
     minutes = (SESSION_CLOSE.hour * 60 + SESSION_CLOSE.minute) - (SESSION_OPEN.hour * 60 + SESSION_OPEN.minute)
