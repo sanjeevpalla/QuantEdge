@@ -126,3 +126,32 @@ def evaluate_strategies() -> dict:
             out["risk"].append({"signal": sig.dedupe_key, "allowed": any(d.allowed for d in decisions),
                                 "reasons": sorted({r for d in decisions for r in d.reasons})})
     return out
+
+
+@celery.task
+def run_backtest(run_id: str) -> dict:
+    """Execute a queued backtest (spec §12). Failures are stored on the run, never retried silently."""
+    import uuid
+
+    from app.backtest.runner import execute, mark
+    from app.db.models import BacktestRun
+    from app.market_data.backfill import history_client
+
+    with session_scope() as db:
+        run = db.get(BacktestRun, uuid.UUID(run_id))
+        if run is None or run.status not in ("QUEUED", "FAILED"):
+            return {"skipped": run_id}
+        mark(run, "RUNNING")
+    try:
+        with session_scope() as db:
+            run = db.get(BacktestRun, uuid.UUID(run_id))
+            client = None if run.mode == "UNDERLYING_SIGNAL_BACKTEST" else history_client(db, get_settings())
+            execute(db, run, client, log=log.info)
+            mark(run, "DONE")
+    except Exception as exc:
+        log.exception("backtest %s failed", run_id)
+        with session_scope() as db:
+            run = db.get(BacktestRun, uuid.UUID(run_id))
+            mark(run, "FAILED", f"{type(exc).__name__}: {exc}"[:1000])
+        return {"failed": run_id}
+    return {"done": run_id}

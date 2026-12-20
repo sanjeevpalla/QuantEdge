@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api import auth, health, integrations, market, risk, settings, strategies
+from app.api import auth, backtests, health, integrations, market, risk, settings, strategies
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 
@@ -14,7 +14,7 @@ app = FastAPI(title="QuantEdge", version="0.2.0", description="Paper-only NIFTY/
 app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origins, allow_credentials=True,
                    allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Content-Type", "X-CSRF-Token"])
 
-for module in (health, auth, settings, integrations, market, strategies, risk):
+for module in (health, auth, settings, integrations, market, strategies, risk, backtests):
     app.include_router(module.router)
 
 

@@ -324,3 +324,82 @@ class DailyRiskState(Base):
     manual_pause: Mapped[bool] = mapped_column(default=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(),
                                                  onupdate=func.now())
+
+
+class OptionExpiry(Base):
+    """Listed option expiries per underlying, from the provider's expiry calendar (spec §12.3: use the
+    contract master as of the historical date). `monthly` = also a futures expiry."""
+
+    __tablename__ = "option_expiries"
+    __table_args__ = (UniqueConstraint("underlying", "expiry", "provider"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    underlying: Mapped[str] = mapped_column(String(20), index=True)
+    expiry: Mapped[date] = mapped_column(Date, index=True)
+    monthly: Mapped[bool] = mapped_column()
+    provider: Mapped[str] = mapped_column(String(20))
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ExpiredContractList(Base):
+    """Every option symbol listed for one expiry, as the provider reports it (no survivorship bias)."""
+
+    __tablename__ = "expired_contract_lists"
+    __table_args__ = (UniqueConstraint("underlying", "expiry", "provider"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    underlying: Mapped[str] = mapped_column(String(20))
+    expiry: Mapped[date] = mapped_column(Date, index=True)
+    provider: Mapped[str] = mapped_column(String(20))
+    symbols: Mapped[list[str]] = mapped_column(JSONB)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class BacktestRun(Base):
+    """One backtest (spec §12, §16 `backtest_runs`): inputs, versions, data coverage, metrics and status."""
+
+    __tablename__ = "backtest_runs"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_by: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16))  # QUEUED | RUNNING | DONE | FAILED
+    mode: Mapped[str] = mapped_column(String(32))  # OPTIONS | UNDERLYING_SIGNAL_BACKTEST
+    start_date: Mapped[date] = mapped_column(Date)
+    end_date: Mapped[date] = mapped_column(Date)
+    params: Mapped[dict] = mapped_column(JSONB)
+    versions: Mapped[dict] = mapped_column(JSONB, default=dict)  # code, rules, charges, context, settings
+    coverage: Mapped[dict] = mapped_column(JSONB, default=dict)
+    metrics: Mapped[dict] = mapped_column(JSONB, default=dict)
+    assumptions: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    error: Mapped[str | None] = mapped_column(Text)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class BacktestTrade(Base):
+    """A simulated trade or a rejected confirmed signal of one run (spec §16 `backtest_trades`)."""
+
+    __tablename__ = "backtest_trades"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("backtest_runs.id", ondelete="CASCADE"), index=True)
+    seq: Mapped[int] = mapped_column(Integer)
+    trading_date: Mapped[date] = mapped_column(Date)
+    underlying: Mapped[str] = mapped_column(String(20))
+    strategy_ids: Mapped[list[str]] = mapped_column(JSONB)
+    direction: Mapped[str] = mapped_column(String(5))
+    outcome: Mapped[str] = mapped_column(String(16))  # TRADE | REJECTED
+    structure: Mapped[str | None] = mapped_column(String(20))
+    entry_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    exit_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    exit_reason: Mapped[str | None] = mapped_column(String(16))
+    lots: Mapped[int] = mapped_column(Integer, default=0)
+    planned_risk: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    gross_pnl: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    charges: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    net_pnl: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    r_multiple: Mapped[Decimal | None] = mapped_column(Numeric(10, 3))
+    reasons: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    payload: Mapped[dict] = mapped_column(JSONB)  # legs, fills, costs, data sources (reconciliation ids)

@@ -144,6 +144,16 @@ def test_stop_inside_spread_is_rejected():
     assert S.STOP_INSIDE_SPREAD in st.reasons
 
 
+def test_target_is_priced_now_and_no_reward_is_rejected():
+    st = S.build_long_option(chain(), "LONG", D("25690"), D("25750"), P, NOW)
+    nb = replace(P, reprice_at_square_off=False)
+    now_basis = S.build_long_option(chain(), "LONG", D("25690"), D("25750"), nb, NOW)
+    assert st.target_premium == now_basis.target_premium  # the target never loses time value to square-off
+    assert st.stop_premium <= now_basis.stop_premium  # the stop does
+    tiny = S.build_long_option(chain(), "LONG", D("25690"), D("25700.5"), P, NOW)  # target inside the spread
+    assert S.NO_OPTION_REWARD in tiny.reasons
+
+
 def test_long_option_without_quote_is_rejected():
     st = S.build_long_option(chain(quotes=[]), "LONG", D("25690"), None, P, NOW)
     assert st.reasons == [S.CONTRACT_NOT_LISTED]

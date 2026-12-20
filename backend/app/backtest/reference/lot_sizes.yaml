@@ -1,0 +1,19 @@
+# Contract lot sizes by expiry (spec §12.3: correct lot sizes for each date).
+#
+# A contract keeps the lot size it was listed with, so entries are keyed by the contract's EXPIRY: an entry
+# applies to contracts expiring on or after `from_expiry` until the next entry. Contracts expiring before the
+# first entry have no recorded lot size, and the backtest rejects them (LOT_SIZE_UNKNOWN) instead of guessing.
+#
+# Add an earlier entry only from an NSE circular, and record it in `source`.
+NIFTY:
+  - from_expiry: 2026-01-06   # first weekly expiry with the revised lot
+    lot_size: 65
+    source: >-
+      NSE circular NSE/FAOP/70616 (3 Oct 2025): NIFTY 75 -> 65; last old-lot weekly 2025-12-23, first new
+      2026-01-06. Confirmed by the FYERS symbol master archived 2026-12 (lot 65 on all listed expiries).
+BANKNIFTY:
+  - from_expiry: 2026-01-27   # first monthly expiry with the revised lot
+    lot_size: 30
+    source: >-
+      NSE circular NSE/FAOP/70616 (3 Oct 2025): BANKNIFTY 35 -> 30, first applied to the January 2026
+      monthly contract. Confirmed by the FYERS symbol master archived 2026-12 (lot 30).

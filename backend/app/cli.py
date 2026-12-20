@@ -191,6 +191,41 @@ def cmd_option_setup(args: argparse.Namespace) -> None:
                                           "iv": st.pricing.get("iv")}))
 
 
+def cmd_backtest(args: argparse.Namespace) -> None:
+    """Run a backtest in this process (spec §12) and store it like one started from the dashboard."""
+    from app.backtest.runner import BacktestRequest, execute, mark
+    from app.db.models import BacktestRun
+    from app.db.session import session_scope
+    from app.market_data.backfill import history_client
+
+    params = {"start_date": args.start, "end_date": args.end, "underlyings": args.underlying, "mode": args.mode,
+              "spread_pct": args.spread_pct}
+    if args.capital:
+        params["capital_inr"] = args.capital
+    if args.strategies:
+        params["strategies"] = args.strategies
+    if args.option_modes:
+        params["option_modes"] = args.option_modes
+    if args.strike:
+        params["strike_selection"] = args.strike
+    req = BacktestRequest.model_validate(params)
+    with session_scope() as db:
+        run = BacktestRun(created_by="cli", status="QUEUED", mode=req.mode, start_date=req.start_date,
+                          end_date=req.end_date, params=req.model_dump(mode="json"), versions={}, coverage={},
+                          metrics={}, assumptions=[])
+        db.add(run)
+        db.flush()
+        mark(run, "RUNNING")
+        run_id = run.id
+        execute(db, run, history_client(db, get_settings()), log=lambda m: print(m, flush=True))
+        mark(run, "DONE")
+        m = run.metrics
+        print(json.dumps({"run_id": str(run_id), "overall": m["overall"], "rejected": m["rejected"],
+                          "rejections_by_reason": m["rejections_by_reason"], "coverage": run.coverage,
+                          "max_drawdown": m.get("max_drawdown"), "costs": m.get("costs"),
+                          "splits": m.get("splits")}, indent=1))
+
+
 def main(argv: list[str] | None = None) -> None:
     configure_logging(get_settings().log_level)
     p = argparse.ArgumentParser(prog="app.cli")
@@ -226,6 +261,17 @@ def main(argv: list[str] | None = None) -> None:
     q.add_argument("--underlying", nargs="+", default=["NIFTY", "BANKNIFTY"], choices=["NIFTY", "BANKNIFTY"])
     q.add_argument("--stop-pct", nargs="+", type=float, default=[0.1, 0.2, 0.3])
     q.set_defaults(func=cmd_option_setup)
+    bt = sub.add_parser("backtest", help="run and store a backtest (spec §12)")
+    bt.add_argument("--start", required=True)
+    bt.add_argument("--end", required=True)
+    bt.add_argument("--underlying", nargs="+", default=["NIFTY", "BANKNIFTY"], choices=["NIFTY", "BANKNIFTY"])
+    bt.add_argument("--mode", default="OPTIONS", choices=["OPTIONS", "UNDERLYING_SIGNAL_BACKTEST"])
+    bt.add_argument("--capital", type=int)
+    bt.add_argument("--strategies", nargs="+")
+    bt.add_argument("--option-modes", nargs="+", choices=["BUY_OPTIONS", "DEFINED_RISK_SELLING"])
+    bt.add_argument("--strike", choices=["ATM", "ITM1", "OTM1"])
+    bt.add_argument("--spread-pct", type=float, default=1.0)
+    bt.set_defaults(func=cmd_backtest)
     f = sub.add_parser("feasibility", help="Phase 0 history feasibility check")
     f.add_argument("--spot-days", type=int, default=30)
     f.add_argument("--expiry", action="append",

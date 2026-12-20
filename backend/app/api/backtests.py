@@ -1,0 +1,82 @@
+"""Backtest routes (spec §15)."""
+
+import uuid
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.deps import current_owner, get_db
+from app.backtest.runner import BacktestRequest
+from app.db.models import AuditLog, BacktestRun, BacktestTrade
+
+router = APIRouter(prefix="/api/v1/backtests", tags=["backtests"])
+
+
+def _run_summary(r: BacktestRun) -> dict:
+    o = (r.metrics or {}).get("overall", {})
+    return {"id": str(r.id), "created_at": r.created_at.isoformat() if r.created_at else None, "status": r.status,
+            "mode": r.mode, "start_date": r.start_date.isoformat(), "end_date": r.end_date.isoformat(),
+            "underlyings": r.params.get("underlyings"), "capital_inr": r.params.get("capital_inr"),
+            "trades": o.get("trades"), "net_pnl": o.get("net_pnl"), "error": r.error,
+            "finished_at": r.finished_at.isoformat() if r.finished_at else None}
+
+
+@router.post("", status_code=status.HTTP_202_ACCEPTED)
+def create(body: dict, db: Session = Depends(get_db), owner: str = Depends(current_owner)) -> dict:
+    try:
+        req = BacktestRequest.model_validate(body)
+    except ValidationError as exc:
+        errors = exc.errors(include_url=False, include_context=False)
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, errors) from exc
+    run = BacktestRun(created_by=owner, status="QUEUED", mode=req.mode, start_date=req.start_date,
+                      end_date=req.end_date, params=req.model_dump(mode="json"), versions={}, coverage={},
+                      metrics={}, assumptions=[])
+    db.add(run)
+    db.flush()
+    db.add(AuditLog(actor=owner, action="BACKTEST_CREATED", entity="backtest_runs",
+                    details={"id": str(run.id), "params": run.params}))
+    db.commit()
+    from app.worker.tasks import run_backtest
+
+    run_backtest.delay(str(run.id))
+    return _run_summary(run)
+
+
+@router.get("")
+def list_runs(limit: int = Query(50, ge=1, le=200), db: Session = Depends(get_db),
+              _: str = Depends(current_owner)) -> dict:
+    rows = db.scalars(select(BacktestRun).order_by(BacktestRun.created_at.desc()).limit(limit)).all()
+    return {"backtests": [_run_summary(r) for r in rows]}
+
+
+@router.get("/{run_id}")
+def get_run(run_id: uuid.UUID, db: Session = Depends(get_db), _: str = Depends(current_owner)) -> dict:
+    r = db.get(BacktestRun, run_id)
+    if r is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "backtest not found")
+    return _run_summary(r) | {"params": r.params, "versions": r.versions, "coverage": r.coverage,
+                              "metrics": r.metrics, "assumptions": r.assumptions}
+
+
+@router.get("/{run_id}/trades")
+def trades(run_id: uuid.UUID, outcome: Literal["TRADE", "REJECTED"] | None = None,
+           limit: int = Query(500, ge=1, le=5000), db: Session = Depends(get_db),
+           _: str = Depends(current_owner)) -> dict:
+    q = select(BacktestTrade).where(BacktestTrade.run_id == run_id).order_by(BacktestTrade.seq).limit(limit)
+    if outcome:
+        q = q.where(BacktestTrade.outcome == outcome)
+
+    def s(x):
+        return None if x is None else str(x)
+
+    return {"trades": [{"seq": t.seq, "trading_date": t.trading_date.isoformat(), "underlying": t.underlying,
+                        "strategy_ids": t.strategy_ids, "direction": t.direction, "outcome": t.outcome,
+                        "structure": t.structure, "entry_ts": t.entry_ts.isoformat() if t.entry_ts else None,
+                        "exit_ts": t.exit_ts.isoformat() if t.exit_ts else None, "exit_reason": t.exit_reason,
+                        "lots": t.lots, "planned_risk": s(t.planned_risk), "gross_pnl": s(t.gross_pnl),
+                        "charges": s(t.charges), "net_pnl": s(t.net_pnl), "r_multiple": s(t.r_multiple),
+                        "reasons": t.reasons, "payload": t.payload}
+                       for t in db.scalars(q)]}

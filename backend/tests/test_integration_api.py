@@ -246,6 +246,34 @@ def test_options_and_risk_pipeline(client):
     assert r.status_code == 200 and r.json()["per_trade_cap"] == "500.00"
 
 
+def test_backtest_api_spot_study(client, monkeypatch):
+    """POST validates and queues; the task runs a spot-only study over seeded candles (spec §12, §15)."""
+    from app.worker import tasks
+
+    monkeypatch.setattr(tasks.run_backtest, "delay", lambda rid: tasks.run_backtest.run(rid))
+    h = {"X-CSRF-Token": _login(client)}
+    bad = client.post("/api/v1/backtests", json={"start_date": "2026-12-18", "end_date": "2026-12-01",
+                                                  "underlyings": ["NIFTY"]}, headers=h)
+    assert bad.status_code == 422
+    over = client.post("/api/v1/backtests", json={"start_date": "2026-12-01", "end_date": "2026-12-18",
+                                                   "underlyings": ["NIFTY"], "max_risk_per_trade_pct": 50}, headers=h)
+    assert over.status_code == 422  # above the spec ceiling
+    r = client.post("/api/v1/backtests", json={"start_date": "2026-12-14", "end_date": "2026-12-18",
+                                                "underlyings": ["NIFTY"], "mode": "UNDERLYING_SIGNAL_BACKTEST"},
+                    headers=h)
+    assert r.status_code == 202, r.text
+    run_id = r.json()["id"]
+    detail = client.get(f"/api/v1/backtests/{run_id}").json()
+    assert detail["status"] == "DONE", detail.get("error")
+    assert detail["mode"] == "UNDERLYING_SIGNAL_BACKTEST"
+    assert detail["coverage"]["spot"]["days_with_candles"] == 5
+    assert "overall" in detail["metrics"] and detail["versions"] and detail["assumptions"]
+    assert any("Spot signal study" in a for a in detail["assumptions"])
+    assert client.get(f"/api/v1/backtests/{run_id}/trades").status_code == 200
+    assert run_id in [b["id"] for b in client.get("/api/v1/backtests").json()["backtests"]]
+    assert client.get("/api/v1/backtests/00000000-0000-0000-0000-000000000000").status_code == 404
+
+
 def test_lockout_after_repeated_failures(client):
     for _ in range(5):
         client.post("/api/v1/auth/login", json={"username": "owner", "password": "wrong-password-x"})

@@ -31,6 +31,7 @@ PREMIUM_OUT_OF_RANGE = "PREMIUM_OUT_OF_RANGE"
 CONTRACT_NOT_LISTED = "CONTRACT_NOT_LISTED"
 NO_OPTION_STOP = "NO_OPTION_STOP"
 STOP_INSIDE_SPREAD = "STOP_INSIDE_SPREAD"
+NO_OPTION_REWARD = "NO_OPTION_REWARD"  # the premium at the spot target is not above the entry
 NO_NET_CREDIT = "NO_NET_CREDIT"
 SIGNAL_STALE = "SIGNAL_STALE"
 SIGNAL_INCOMPLETE = "SIGNAL_INCOMPLETE"
@@ -218,14 +219,18 @@ def build_long_option(chain: ChainSnapshot, direction: str, spot_stop: Decimal, 
         return st
     half_spread = q.spread / 2
 
-    def exit_at(spot_level: Decimal) -> Decimal:
-        theo = Decimal(str(bs_price(float(spot_level), float(c.strike), t_exit, iv, rate, call)))
+    def exit_at(spot_level: Decimal, t: float) -> Decimal:
+        theo = Decimal(str(bs_price(float(spot_level), float(c.strike), t, iv, rate, call)))
         return max(tick_down(theo - half_spread, c.tick_size), c.tick_size)
 
-    stop = exit_at(spot_stop)
+    # Stop: time value left at square-off (lower premium, wider risk). Target: time value now (higher premium,
+    # harder to reach). Both sides are the conservative choice.
+    stop = exit_at(spot_stop, t_exit)
     st.stop_premium = stop
     if spot_target is not None:
-        st.target_premium = exit_at(spot_target)
+        st.target_premium = exit_at(spot_target, t_now)
+        if st.target_premium <= entry:
+            st.reasons.append(NO_OPTION_REWARD)
     distance = entry - stop
     if distance <= 0:
         st.reasons.append(NO_OPTION_STOP)

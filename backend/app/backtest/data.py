@@ -1,0 +1,235 @@
+"""Backtest data layer (DB + FYERS): expiry calendar, historical contract lists, option candles.
+
+Everything fetched is stored (spec §16.1) and re-used: the calendar in `option_expiries`, contract lists in
+`expired_contract_lists`, candles through the coverage-aware ingest. Missing data stays missing: a contract-day
+with no candles makes the signal `NO_OPTION_DATA`, never an invented price.
+"""
+
+import hashlib
+import json
+from datetime import date, timedelta
+from decimal import Decimal
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from app.backtest.contracts import ExpiryCalendar, contract_info, strikes_from_symbols
+from app.backtest.sim import OptBar
+from app.broker.fyers.history import FyersHistoryClient
+from app.broker.interfaces import InstrumentSpec
+from app.core.clock import now_utc
+from app.core.config import get_settings
+from app.db.models import (
+    Candle,
+    DataCoverage,
+    DataReconciliation,
+    ExpiredContractList,
+    Instrument,
+    InstrumentVersion,
+    OptionExpiry,
+)
+from app.market_data.backfill import SPOT_SYMBOLS
+from app.market_data.candles_repo import REST_SOURCE
+from app.market_data.ingest import ingest_range
+from app.market_data.instruments import get_or_create
+from app.options.chain import ContractInfo
+
+PROVIDER = "FYERS"
+RECONCILIATION_RULE = "single-source-1"
+
+
+def calendar(
+    db: Session, client: FyersHistoryClient | None, und: str, start: date, end: date, today: date
+) -> ExpiryCalendar:
+    """Option expiries from `start` to 60 days after `end`. Past expiries come from the provider's calendar
+    (stored); expiries from today on come from the current instrument master."""
+    horizon = end + timedelta(days=60)
+    have = {
+        r.expiry: r.monthly
+        for r in db.scalars(
+            select(OptionExpiry).where(
+                OptionExpiry.underlying == und,
+                OptionExpiry.provider == PROVIDER,
+                OptionExpiry.expiry >= start,
+                OptionExpiry.expiry <= horizon,
+            )
+        )
+    }
+    past_end = min(horizon, today - timedelta(days=1))
+    if client is not None and start <= past_end:  # one call per 360 days; refreshed each run, upserted
+        a = start
+        while a <= past_end:
+            b = min(a + timedelta(days=360), past_end)
+            r = client.expiry_dates(SPOT_SYMBOLS[und], a, b)
+            if r.get("s") == "ok":
+                data = r["data"]["expiry_dates"]
+                fut = set(data.get("futures", []))
+                for e in data.get("options", []):
+                    d = date.fromisoformat(e)
+                    db.execute(
+                        insert(OptionExpiry)
+                        .values(underlying=und, expiry=d, monthly=e in fut, provider=PROVIDER)
+                        .on_conflict_do_nothing(index_elements=["underlying", "expiry", "provider"])
+                    )
+                    have[d] = e in fut
+            a = b + timedelta(days=1)
+    # current listings (today and later): options in the master; monthly = a futures contract shares the expiry
+    listed = set(
+        db.scalars(
+            select(Instrument.expiry).where(
+                Instrument.underlying == und,
+                Instrument.instrument_type == "OPT",
+                Instrument.expiry >= today,
+                Instrument.expiry <= horizon,
+            )
+        )
+    )
+    futs = set(
+        db.scalars(
+            select(Instrument.expiry).where(
+                Instrument.underlying == und, Instrument.instrument_type == "FUT", Instrument.expiry >= today
+            )
+        )
+    )
+    for e in listed:
+        have.setdefault(e, e in futs)
+    exps = tuple(sorted(e for e in have if start <= e <= horizon))
+    return ExpiryCalendar(und, exps, frozenset(e for e in exps if have[e]))
+
+
+def contract_symbols(
+    db: Session, client: FyersHistoryClient | None, und: str, expiry: date, monthly: bool, today: date
+) -> dict[tuple[Decimal, str], str]:
+    """(strike, CE|PE) -> provider symbol for every contract listed on `expiry`."""
+    if expiry >= today:
+        rows = db.execute(
+            select(Instrument.strike, Instrument.option_type, InstrumentVersion.provider_symbol)
+            .join(InstrumentVersion, InstrumentVersion.instrument_id == Instrument.id)
+            .where(
+                Instrument.underlying == und,
+                Instrument.instrument_type == "OPT",
+                Instrument.expiry == expiry,
+                InstrumentVersion.provider == PROVIDER,
+                InstrumentVersion.valid_to.is_(None),
+            )
+        )
+        return {(Decimal(k), t): s for k, t, s in rows}
+    row = db.scalars(
+        select(ExpiredContractList).where(
+            ExpiredContractList.underlying == und,
+            ExpiredContractList.expiry == expiry,
+            ExpiredContractList.provider == PROVIDER,
+        )
+    ).first()
+    if row is None and client is not None:
+        r = client.expired_symbols(SPOT_SYMBOLS[und], expiry)
+        if r.get("s") == "ok":
+            symbols = sorted(r["data"]["contracts"].get("options", []))
+            h = hashlib.sha256(json.dumps(symbols).encode()).hexdigest()
+            db.execute(
+                insert(ExpiredContractList)
+                .values(underlying=und, expiry=expiry, provider=PROVIDER, symbols=symbols, content_hash=h)
+                .on_conflict_do_nothing(index_elements=["underlying", "expiry", "provider"])
+            )
+            row = db.scalars(
+                select(ExpiredContractList).where(
+                    ExpiredContractList.underlying == und,
+                    ExpiredContractList.expiry == expiry,
+                    ExpiredContractList.provider == PROVIDER,
+                )
+            ).first()
+    return strikes_from_symbols(und, expiry, monthly, row.symbols) if row else {}
+
+
+def ensure_option_day(
+    db: Session, client: FyersHistoryClient | None, info: ContractInfo, day: date, today: date
+) -> tuple[str | None, object]:
+    """Make sure the contract's candles for `day` are stored (fetches only if coverage says so). Returns the
+    coverage status and the instrument id."""
+    spec = InstrumentSpec(
+        info.contract_key,
+        "NSE",
+        info.underlying,
+        "OPT",
+        info.provider_symbol,
+        None,
+        info.lot_size,
+        info.tick_size,
+        info.expiry,
+        info.strike,
+        info.option_type,
+    )
+    inst = get_or_create(db, spec)
+    if client is not None:
+        fetch = client.get_contract_history if info.expiry < today else client.get_history
+        ingest_range(db, fetch, PROVIDER, inst.id, info.provider_symbol, "5m", day, day, get_settings().raw_archive_dir)
+    cov = db.scalars(
+        select(DataCoverage.status).where(
+            DataCoverage.instrument_id == inst.id,
+            DataCoverage.provider == PROVIDER,
+            DataCoverage.timeframe == "5m",
+            DataCoverage.trading_date == day,
+        )
+    ).first()
+    return cov, inst.id
+
+
+def load_option_bars(db: Session, instrument_id, day: date) -> list[OptBar]:
+    rows = db.scalars(
+        select(Candle)
+        .where(
+            Candle.instrument_id == instrument_id,
+            Candle.timeframe == "5m",
+            Candle.source == REST_SOURCE,
+            Candle.trading_date == day,
+        )
+        .order_by(Candle.ts)
+    )
+    return [
+        OptBar(
+            c.ts,
+            Decimal(c.open),
+            Decimal(c.high),
+            Decimal(c.low),
+            Decimal(c.close),
+            int(c.volume or 0),
+            c.open_interest,
+        )
+        for c in rows
+    ]
+
+
+def reconcile_single_source(db: Session, instrument_id, day: date, status: str | None) -> str | None:
+    """Record which provider's candles a backtest used for a contract-day (spec §16.1). V1 has one options
+    provider, so the method is SINGLE_SOURCE; a later second provider adds CROSS_CHECKED/CONFLICT here."""
+    if status not in ("COMPLETE", "PARTIAL"):
+        return None
+    now = now_utc()
+    db.execute(
+        insert(DataReconciliation)
+        .values(
+            instrument_id=instrument_id,
+            timeframe="5m",
+            trading_date=day,
+            canonical_provider=PROVIDER,
+            method="SINGLE_SOURCE",
+            compared_providers=[PROVIDER],
+            rule_version=RECONCILIATION_RULE,
+            decided_at=now,
+            notes=f"coverage {status}",
+        )
+        .on_conflict_do_nothing(index_elements=["instrument_id", "timeframe", "trading_date"])
+    )
+    rid = db.scalars(
+        select(DataReconciliation.id).where(
+            DataReconciliation.instrument_id == instrument_id,
+            DataReconciliation.timeframe == "5m",
+            DataReconciliation.trading_date == day,
+        )
+    ).first()
+    return str(rid) if rid else None
+
+
+def contract_for(und: str, expiry: date, strike: Decimal, ot: str, symbol: str) -> ContractInfo | None:
+    return contract_info(und, expiry, strike, ot, symbol)

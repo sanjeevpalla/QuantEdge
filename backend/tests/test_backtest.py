@@ -1,0 +1,244 @@
+"""Phase 5: backtest reference data, contract discovery, event-driven simulation and metrics (spec §12)."""
+
+from dataclasses import replace
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal as D
+
+import pytest
+
+from app.backtest import sim as SIM
+from app.backtest.contracts import ExpiryCalendar, contract_info, strikes_from_symbols, window
+from app.backtest.metrics import compute, split_days
+from app.backtest.reference import lot_size
+from app.context.bars import Bar
+from app.core.clock import IST
+from app.options.setups import SetupParams
+from app.risk.engine import DayRisk, RiskLimits
+
+DAY = date(2026, 12, 15)
+EXP = date(2026, 12, 22)
+
+
+def ist(h, m, d=DAY):
+    return datetime.combine(d, time(h, m), tzinfo=IST)
+
+
+# ---- reference and contracts --------------------------------------------------------------------------------
+def test_lot_sizes_are_dated_by_expiry_and_unknown_before_the_first_entry():
+    assert lot_size("NIFTY", date(2026, 1, 6)) == 65
+    assert lot_size("NIFTY", date(2025, 12, 23)) is None
+    assert lot_size("BANKNIFTY", date(2026, 1, 27)) == 30
+    assert lot_size("BANKNIFTY", date(2026, 1, 20)) is None
+    assert contract_info("NIFTY", date(2025, 12, 23), D(25000), "CE", "X") is None
+
+
+def test_strikes_from_weekly_and_monthly_symbols():
+    weekly = strikes_from_symbols("NIFTY", date(2026, 12, 15), False,
+                                  ["NSE:NIFTY26D1525700CE", "NSE:NIFTY26D1525700PE", "NSE:NIFTY26D2225700CE"])
+    assert weekly == {(D(25700), "CE"): "NSE:NIFTY26D1525700CE", (D(25700), "PE"): "NSE:NIFTY26D1525700PE"}
+    monthly = strikes_from_symbols("BANKNIFTY", date(2026, 11, 23), True, ["NSE:BANKNIFTY26NOV60000CE"])
+    assert monthly == {(D(60000), "CE"): "NSE:BANKNIFTY26NOV60000CE"}
+
+
+def test_calendar_nearest_and_strike_window():
+    cal = ExpiryCalendar("NIFTY", (date(2026, 12, 15), date(2026, 12, 22)), frozenset())
+    assert cal.nearest(date(2026, 12, 15)) == date(2026, 12, 15)
+    assert cal.nearest(date(2026, 12, 15), 1) == date(2026, 12, 22)
+    assert cal.nearest(date(2026, 12, 23)) is None
+    assert window([D(k) for k in range(25500, 26001, 50)], D(25710), 1) == [D(25650), D(25700), D(25750)]
+
+
+# ---- simulator fixtures -------------------------------------------------------------------------------------
+P = SIM.SimParams(setup=SetupParams(min_volume=1, max_quote_age_seconds=10**9), option_modes=("BUY_OPTIONS",))
+LIMITS = RiskLimits.from_pcts(D(10_000_000), 0.5, 1.0, 2, 10)  # big capital so sizing does not block
+
+
+def timeline():
+    return SIM._timeline(DAY)
+
+
+def spot_bars(price=25710):
+    return [Bar(t, D(price), D(price), D(price), D(price)) for t in timeline()]
+
+
+def flat(premium):
+    return [SIM.OptBar(t, D(premium), D(premium), D(premium), D(premium), 1000, 1_000_000) for t in timeline()]
+
+
+def market(ce_overrides=None, strikes=(25650, 25700, 25750)):
+    contracts, bars = {}, {}
+    keys = []
+    for k in strikes:
+        info = contract_info("NIFTY", EXP, D(k), "CE", f"NSE:NIFTY26D22{k}CE")
+        contracts[info.contract_key] = info
+        tv = 100 - 0.3 * abs(k - 25710)
+        bars[info.contract_key] = flat(round(max(25710 - k, 0) + tv, 1))
+        keys.append(info.contract_key)
+    atm = contract_info("NIFTY", EXP, D(25700), "CE", "x").contract_key
+    for ts, bar in (ce_overrides or {}).items():
+        bars[atm] = [bar(b) if b.ts == ts else b for b in bars[atm]]
+    m = SIM.DayMarket(spot={"NIFTY": spot_bars()}, contracts=contracts, bars=bars)
+    for t in timeline():
+        m.windows[("NIFTY", t)] = (EXP, keys, [])
+    return m, atm
+
+
+def sig(h=9, m=20, key="k1", stop="25690", target="25750"):
+    return SIM.SignalIn(key, "NIFTY", ("S01",), "LONG", ist(h, m), D(25710), D(stop), D(target) if target else None)
+
+
+def run(signals, m, limits=LIMITS, p=P):
+    return SIM.simulate_day(DAY, signals, m, DayRisk(DAY, D(10_000_000)), limits, p)
+
+
+def bar_with(**kw):
+    return lambda b: replace(b, **{k: D(v) for k, v in kw.items()})
+
+
+# ---- simulator ----------------------------------------------------------------------------------------------
+def test_target_exit_and_pnl_accounting():
+    m, atm = market({ist(9, 30): bar_with(high=1000)})
+    (res,), risk = run([sig()], m)
+    assert res.outcome == "TRADE" and res.exit_reason == "TARGET" and res.lots >= 1
+    assert res.entry_ts == ist(9, 25) and res.exit_ts == ist(9, 30)
+    entry, exit_ = res.payload["entries"][0], res.payload["exits"][0]
+    qty = res.lots * 65
+    assert res.gross == (D(exit_["price"]) - D(entry["price"])) * qty
+    assert res.net == res.gross - res.charges and res.r_multiple == (res.net / res.planned_risk).quantize(D("0.001"))
+    assert risk.opened_trades == 1 and risk.open_risk == 0
+    assert res.payload["trigger_model"] == "OPTION_PREMIUM"
+
+
+def test_stop_exit_at_stop_level():
+    m, atm = market({ist(9, 35): bar_with(low=1)})
+    (res,), _ = run([sig()], m)
+    assert res.exit_reason == "STOP" and D(res.payload["exits"][0]["mid"]) == D(res.payload["stop_premium"])
+    assert res.net < 0
+
+
+def test_gap_through_stop_fills_at_open_and_counts_the_overrun():
+    m, atm = market({ist(9, 35): bar_with(open=5, high=5, low=5, close=5)})
+    (res,), risk = run([sig()], m)
+    assert res.exit_reason == "STOP" and D(res.payload["exits"][0]["mid"]) == 5
+    assert res.overrun > 0 and -res.gross > res.planned_risk
+    assert risk.realized_pnl == res.gross  # the full realised loss counts
+
+
+def test_stop_and_target_in_one_bar_takes_the_stop():
+    m, atm = market({ist(9, 30): bar_with(low=1, high=1000)})
+    (res,), _ = run([sig()], m)
+    assert res.exit_reason == "STOP"
+
+
+def test_square_off_when_nothing_hits():
+    m, _ = market()
+    (res,), _ = run([sig()], m)
+    assert res.exit_reason == "SQUARE_OFF" and res.exit_ts == ist(15, 20)
+
+
+def test_missing_option_data_is_rejected_not_invented():
+    m, atm = market()
+    m.bars = {k: [] for k in m.bars}
+    (res,), _ = run([sig()], m)
+    assert res.outcome == "REJECTED" and "NO_OPTION_DATA" in res.reasons
+
+
+def test_unknown_lot_size_rejects():
+    m, _ = market()
+    for k in list(m.windows):
+        m.windows[k] = (EXP, [], [])
+    (res,), _ = run([sig()], m)
+    assert res.reasons == [SIM.LOT_SIZE_UNKNOWN]
+
+
+def test_two_trade_limit_across_the_day():
+    m, _ = market()
+    out, risk = run([sig(9, 20, "a"), sig(9, 30, "b"), sig(9, 40, "c")], m)
+    rejected = [r for r in out if r.outcome == "REJECTED"]
+    assert risk.opened_trades == 2 and len(rejected) == 1 and "TRADE_LIMIT_REACHED" in rejected[0].reasons
+
+
+def test_one_lot_over_the_cap_is_rejected():
+    m, _ = market()
+    small = RiskLimits.from_pcts(D(100_000), 0.5, 1.0, 2, 10)
+    (res,), _ = SIM.simulate_day(DAY, [sig()], m, DayRisk(DAY, D(100_000)), small, P)
+    assert res.outcome == "REJECTED" and "RISK_OVER_TRADE_CAP" in res.reasons
+
+
+def test_simulation_is_deterministic():
+    m1, _ = market({ist(9, 35): bar_with(low=1)})
+    m2, _ = market({ist(9, 35): bar_with(low=1)})
+    a, _ = run([sig(9, 20, "a"), sig(9, 30, "b")], m1)
+    b, _ = run([sig(9, 30, "b"), sig(9, 20, "a")], m2)  # input order must not matter
+    assert [(r.signal.key, r.outcome, r.net, r.exit_reason) for r in a] == \
+           [(r.signal.key, r.outcome, r.net, r.exit_reason) for r in b]
+
+
+def test_signal_after_square_off_is_rejected():
+    m, _ = market()
+    (res,), _ = run([sig(15, 15)], m)
+    assert res.reasons == ["AFTER_SQUARE_OFF"]
+
+
+# ---- spot study ---------------------------------------------------------------------------------------------
+def test_spot_study_stop_first_and_label():
+    bars = spot_bars()
+    bars = [replace(b, low=D(25680), high=D(25760)) if b.ts == ist(9, 30) else b for b in bars]
+    (res,) = SIM.simulate_spot_day(DAY, [sig()], {"NIFTY": bars}, 2, P)
+    assert res.exit_reason == "STOP" and res.net == D(25690) - D(25710)
+    assert res.r_multiple == D("-1.000") and res.payload["label"] == SIM.SPOT_STUDY_LABEL
+
+
+def test_spot_study_target():
+    bars = [replace(b, high=D(25760)) if b.ts == ist(10, 0) else b for b in spot_bars()]
+    (res,) = SIM.simulate_spot_day(DAY, [sig()], {"NIFTY": bars}, 2, P)
+    assert res.exit_reason == "TARGET" and res.r_multiple == D("2.000")
+
+
+# ---- metrics ------------------------------------------------------------------------------------------------
+def _trade(net, d, key):
+    s = replace(sig(key=key), candle_ts=ist(9, 20, d))
+    return SIM.TradeResult(s, "TRADE", [], structure="SPOT", gross=D(net), net=D(net), r_multiple=D(net) / 10,
+                           entry_ts=s.entry_ts, exit_reason="TARGET" if net > 0 else "STOP")
+
+
+def test_metrics_summary_drawdown_and_rejections():
+    days = [DAY + timedelta(days=i) for i in range(4)]
+    res = [_trade(20, days[0], "a"), _trade(-10, days[1], "b"), _trade(-10, days[2], "c"), _trade(30, days[3], "d"),
+           SIM.TradeResult(sig(key="e"), "REJECTED", ["RISK_OVER_TRADE_CAP", "BELOW_ONE_LOT"])]
+    m = compute(res, days, spot_only=True, splits=split_days(days))
+    o = m["overall"]
+    assert o["trades"] == 4 and o["net_pnl"] == "30.00" and o["win_rate_pct"] == "50.00"
+    assert o["profit_factor"] == "2.50" and o["expectancy"] == "7.50"
+    assert m["max_drawdown"] == "20.00" and m["max_consecutive_losses"] == 2
+    assert m["rejections_by_reason"]["RISK_OVER_TRADE_CAP"] == 1
+    assert m["equity_curve"][-1]["cumulative"] == "30.00"
+    assert set(m["splits"]) == {"train", "validation", "test"}
+
+
+def test_split_days_are_chronological():
+    days = [DAY + timedelta(days=i) for i in range(10)]
+    s = split_days(days)
+    assert s["train"] == (days[0], days[5]) and s["validation"] == (days[6], days[7])
+    assert s["test"] == (days[8], days[9])
+
+
+def test_rate_limiter_spaces_requests():
+    from app.broker.fyers.history import RateLimiter
+    t = [0.0]
+    slept = []
+    lim = RateLimiter(per_second=2, per_minute=3, clock=lambda: t[0],
+                      sleep=lambda s: (slept.append(s), t.__setitem__(0, t[0] + s)))
+    for _ in range(4):
+        lim.acquire()
+    assert slept[0] == pytest.approx(1.0)  # third call waits out the 1-second window
+    assert t[0] == pytest.approx(60.0)  # fourth call waits out the 60-second window
+
+
+def test_rate_limited_reply_is_retried_then_returned():
+    from app.broker.fyers.history import RateLimiter, call_limited
+    lim = RateLimiter(clock=lambda: 0.0, sleep=lambda s: None)
+    replies = iter([{"s": "error", "message": "You've reached your API request limit."}, {"s": "ok", "candles": []}])
+    assert call_limited(lim, lambda: next(replies), waits=(0.0,)) == {"s": "ok", "candles": []}
+    always = {"s": "error", "code": 429, "message": "x"}
+    assert call_limited(lim, lambda: always, waits=(0.0, 0.0)) == always

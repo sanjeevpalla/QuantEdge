@@ -5,6 +5,7 @@ const NAV = [
   { to: "/", label: "Control Center", end: true },
   { to: "/chart", label: "Live Chart" },
   { to: "/signals", label: "Signals" },
+  { to: "/backtests", label: "Backtests" },
   { to: "/health", label: "System Health" },
   { to: "/settings", label: "Settings" },
   { to: "/audit", label: "Audit Log" },

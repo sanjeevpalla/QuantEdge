@@ -1,7 +1,7 @@
 # NIFTY & BANKNIFTY Intraday Options Trading Platform
 ## Product, Architecture and Implementation Specification
 
-**Document version:** 1.5  
+**Document version:** 1.6  
 **Status:** Implementation baseline for Claude  
 **V1 deployment target:** Local Windows development machine using Docker Desktop  
 **Primary broker/API:** FYERS API v3  
@@ -12,6 +12,7 @@
 
 | Version | Change |
 |---|---|
+| 1.6 | Backtesting (Phase 5): §12.5 records how backtests find contracts (FYERS expiry calendar and per-expiry contract lists), where lot sizes come from (dated reference table from NSE circulars; unknown dates are rejected), the fill and trigger model for OHLC-only option data, and how runs are stored; §10.4 now prices the long-option target at the signal time and rejects a setup whose target premium is not above its entry (`NO_OPTION_REWARD`); §22 item 12 records the first backtest results. |
 | 1.5 | Options and risk (Phase 4): §10.4 records how the option stop is modelled (Black-Scholes repricing at the spot stop, bid-implied volatility, time value left at square-off), the dated charge schedule, liquidity defaults, mode order and the spread margin estimate; §11.4 records what is stored (`option_setups`, `risk_events`, `daily_risk_state`) and the reason codes; §22 item 11 records the measured effect of the ₹500 cap at current lot sizes. |
 | 1.4 | Strategy engine (Phase 3, §9): statuses `REJECTED` (a trigger that failed a shared check) and `SUPPRESSED` (engine conflict rule) added; signals are stored in `strategy_signals` with reason codes; merged same-direction setups share one dedupe key (§9.1); cross-index mode `CUSTOM` for strategies with their own rule (§9.2); strategy parameters live in versioned YAML rulebook files and feature flags in Settings (§9.3); the trading session stays 09:15–15:30 IST and post-15:30 index bars are reference-only (§9.4). |
 | 1.3 | Historical data storage (§16.1): `data_coverage` records what was downloaded per provider, contract and trading day so backfills never re-request data already held; `data_reconciliations` records which provider is canonical for each contract-day and how sources were compared; candles keep one row per provider; TimescaleDB chunking, compression and retention policies; raw provider responses archived under `./data/raw`. Config block `data:` (§21) and tests (§18) added. |
@@ -544,6 +545,7 @@ Provide settings for: strategy mode (`BUY_OPTIONS`, `DEFINED_RISK_SELLING`, `BOT
 - **Charges.** A dated schedule (`app/options/charges.py`), so each trade date uses the rates then in force: brokerage per executed order (setting, default ₹20; FYERS Prime is lower), STT 0.15% of sell-side premium from 2026-04-01 (0.10% before), NSE transaction charge 0.03553%, clearing 0.009%, SEBI ₹10/crore, IPFT ₹0.01/crore, stamp duty 0.003% of buy-side premium, GST 18% on brokerage and fees. Source: fyers.in/charges-list (2026-12-15). Dates older than the oldest schedule are flagged approximate.
 - **Spreads.** Maximum loss = (width − net credit) × quantity + charges, with charges for four orders at the maximum-loss close. The margin estimate is the full width × quantity (conservative); the broker's SPAN margin is not queried in V1.
 - **Mode order.** `options.modes` is tried in order (default: buy options, then credit spreads). Every structure is built, risk-checked and stored; the first one the risk engine allows is marked `selected`.
+- **Option target (v1.6).** The target premium is the Black-Scholes price at the spot target with time to expiry taken *now* (the higher premium, so the harder target), less half the spread. A long option whose target premium is not above its entry has no reward and is rejected (`NO_OPTION_REWARD`); near expiry, pricing the target at square-off made the "target" a loss.
 - **Stale signals.** A signal whose candle closed more than `max_signal_age_seconds` (default 240) earlier is not priced (`SIGNAL_STALE`).
 
 ## 11. Risk engine (mandatory gate)
@@ -657,6 +659,19 @@ Use an event-driven engine, not only vectorized signal calculations. The engine 
 ### 12.4 Spot-only research mode
 
 If historical options data is unavailable, allow a separate `UNDERLYING_SIGNAL_BACKTEST` that evaluates entry/exit on the underlying spot only. Label all reports prominently: **“Spot signal study — not an options P&L backtest.”** Do not mix these results with options strategy returns.
+
+### 12.5 Implementation (Phase 5)
+
+- **Runs.** A backtest is a stored `backtest_runs` row (parameters, status QUEUED → RUNNING → DONE/FAILED, versions, coverage, metrics, assumptions) with one `backtest_trades` row per confirmed signal: `TRADE` with legs, fills, costs and P&L, or `REJECTED` with reasons. Started from the Backtests page or `POST /api/v1/backtests` (run by the Celery worker), or synchronously with the `backtest` CLI. Requests may override capital and the risk percentages, never above the spec ceilings; at most 800 days per run.
+- **Versions.** Each run stores the code build, rulebook and per-rule versions, context version, settings version, a hash of the lot-size table, the charge schedules and the trigger model, so a result can be reproduced or explained.
+- **Signals.** The live strategy engine replays stored final 5-minute index candles day by day, with the same market context and shared checks as live (no look-ahead). Days without index candles are listed as missing coverage.
+- **Contracts.** The expiry is the nearest listed expiry as of the trade date from FYERS `expiry_dates` (refreshed each run, stored in `option_expiries`; monthly = a futures contract shares the expiry). Strikes come from the contract list FYERS reports for that expiry (`history_underlying_symbols`, stored in `expired_contract_lists`) or the current symbol master for unexpired contracts, so contracts that later disappeared are still there (no survivorship bias). ATM is chosen from the spot at the signal candle; only the strikes around it are downloaded.
+- **Lot sizes.** A dated reference table (`app/backtest/reference/lot_sizes.yaml`) keyed by contract expiry, each entry citing its NSE circular: NIFTY 65 from expiry 2026-01-06, BANKNIFTY 30 from expiry 2026-01-27 (NSE/FAOP/70616). Contracts expiring before the first entry are rejected (`LOT_SIZE_UNKNOWN`), never guessed.
+- **Option data.** 5-minute candles with OI from FYERS (`fno_historical_data` for expired contracts, `history` otherwise), stored per contract-day with `data_coverage`; each day used is recorded as `SINGLE_SOURCE` in `data_reconciliations` and the id is kept on each trade leg. Requests are paced under the FYERS limits (8/s, 180/min) and retried after a rate-limit reply; a day that still fails is recorded `FAILED` and retried on a later run.
+- **Fills.** There is no historical bid/ask. The option bar's open is taken as the mid, with an assumed spread (default 1% of premium) and slippage ticks (default 1) per fill. Entry is at the open of the bar after the signal candle. Setups are built by the live code (`build_long_option`, `build_credit_spread`) on a synthetic quote and checked by the live risk engine; quote-age and day-volume filters are replaced by a per-bar volume minimum.
+- **Exits.** Long options exit on the option premium (`OPTION_PREMIUM` trigger): stop checked before target within a bar; a bar opening through the stop fills at its open (overrun counted in full); otherwise square-off at 15:20 IST. Credit spreads have no stop and close at square-off. Charges use the schedule in force on the trade date.
+- **Capital.** Risk caps use start-of-day capital, which carries the previous days' net P&L.
+- **Metrics.** As §12.2, plus a chronological 60/20/20 train/validation/test split of the trading days. Spot-only runs (§12.4) report index points and carry the required label.
 
 ## 13. Live paper-trading engine
 
@@ -1096,6 +1111,8 @@ This is an initial config shape. Validate and refine it with Pydantic; do not as
 10. **Regulatory/broker conditions:** Before any future live execution phase, review current SEBI/exchange algo-trading requirements, broker API terms, static-IP requirements (if applicable), order tagging and approval processes. Do not infer that a paper-trading implementation is automatically approved for live automation.
 
 11. **Measured effect of the ₹500 cap (2026-12-20).** Priced on the live chain (Friday 18 Dec close; NIFTY lot 65, BANKNIFTY lot 30) with the §10.4 model, one ATM lot costs roughly: NIFTY ₹240–620 for a 0.1% spot stop, ₹1,100–1,500 for 0.2%, ₹2,000–2,400 for 0.3%; BANKNIFTY ₹660–810 for 0.05% and ₹1,250–1,350 for 0.1%. Credit spreads one strike wide cost about ₹1,750–2,050 per lot at maximum loss. The 30 confirmed signals of the Phase 3 replay had spot stops from 0.03% to 0.51% (median about 0.15%). So at ₹1,00,000 capital only NIFTY signals with stops of about 0.1% or less fit one lot; BANKNIFTY and spreads are rejected (`RISK_OVER_TRADE_CAP`, `SPREAD_MAX_LOSS_OVER_CAP`). This is the approved rule working as written; changing it is a user decision (capital, cap percentage, or strike policy).
+
+12. **First backtests (2026-12-20, 23 Jul – 18 Dec 2026, both indices, all 15 strategies, Settings defaults otherwise).** Spot history held covers 102 trading days. At ₹1,00,000 capital: 29 confirmed signals, **0 trades**; every signal was rejected (`BELOW_ONE_LOT`/`RISK_OVER_TRADE_CAP` for long options, `SPREAD_MAX_LOSS_OVER_CAP` for spreads), confirming item 11. With capital set to ₹10,00,000 (caps ₹5,000/₹10,000): 24 trades, win rate 42%, net −₹8,075 after ₹3,499 charges and ₹8,441 assumed spread, profit factor 0.79, maximum drawdown ₹20,091. Spot signal study over the same days: 28 trades, win rate 39%, expectancy −1.3 index points, profit factor 0.98. Five months is too short to judge the strategies, and backtests before January 2026 need older lot sizes in the reference table and a longer spot backfill.
 
 ## 23. Official references
 

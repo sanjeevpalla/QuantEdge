@@ -6,7 +6,7 @@ Paper-only research and paper-trading platform for NIFTY and BANKNIFTY intraday 
 - Design: [docs/QuantEdge_HLD.md](docs/QuantEdge_HLD.md)
 - Strategy rules: [docs/STRATEGY_RULEBOOK.md](docs/STRATEGY_RULEBOOK.md) (v0.16.0)
 
-**Status: Phase 4 (options and risk).** Live FYERS index feed with 5-minute candles, coverage-aware history backfill, daily market context, all 15 rulebook strategies (`docs/STRATEGY_RULEBOOK.md` v0.17) on final candles, and for every confirmed live signal: option contract selection from the live chain, long-option and credit-spread setups with charges, and a risk-engine decision (₹500 per trade, ₹1,000 per day, 2 trades per day). Setups and decisions show on the Signals page; the risk state on the Control Center. Nothing is ordered: backtesting and paper trading arrive in Phases 5–6.
+**Status: Phase 5 (backtesting).** Live FYERS index feed with 5-minute candles, coverage-aware history backfill, daily market context, all 15 rulebook strategies (`docs/STRATEGY_RULEBOOK.md` v0.17) on final candles, and for every confirmed live signal: option contract selection from the live chain, long-option and credit-spread setups with charges, and a risk-engine decision (₹500 per trade, ₹1,000 per day, 2 trades per day). Setups and decisions show on the Signals page; the risk state on the Control Center. Backtests replay the strategies over stored candles and simulate option trades on FYERS expired-contract history with the same setup, charge and risk code (Backtests page or CLI); a spot-only signal study is also available. Nothing is ordered: paper trading arrives in Phase 6.
 
 ## Requirements
 
@@ -32,7 +32,7 @@ If port 8080 is taken, set `DASHBOARD_PORT`, `DASHBOARD_URL` and `FYERS_REDIRECT
 |---|---|
 | `frontend` | React dashboard served by nginx; proxies `/api` to the backend |
 | `backend-api` | FastAPI on 127.0.0.1:8000 (or `API_PORT`) |
-| `worker` | Celery worker (symbol-master refresh, later backfills and backtests) |
+| `worker` | Celery worker (symbol-master refresh, backfills and backtests) |
 | `scheduler` | Celery beat, weekdays IST: symbol master 08:30, backfill + context 09:00, history vs live check 15:45; heartbeat every minute. Run exactly one. |
 | `marketfeed` | FYERS Data WebSocket, 09:00–15:40 IST on weekdays: index ticks to 5m candles, stale-feed and missing-candle alerts |
 | `postgres` | PostgreSQL 16 + TimescaleDB |
@@ -55,6 +55,10 @@ If port 8080 is taken, set `DASHBOARD_PORT`, `DASHBOARD_URL` and `FYERS_REDIRECT
 | Replay strategies over stored days (enabled strategies; `--research` runs all 15 and flags the signals) | `docker compose run --rm backend-api python -m app.cli signals --date 2026-12-18 --days 30 --research --no-store` |
 
 | Price hypothetical setups on the live option chain (what a 0.1/0.2/0.3% spot stop costs per lot; not stored) | `docker compose run --rm backend-api python -m app.cli option-setup --stop-pct 0.1 0.2 0.3` |
+
+| Backtest (options P&L; add `--mode UNDERLYING_SIGNAL_BACKTEST` for a spot signal study, `--capital` to override capital) | `docker compose run --rm backend-api python -m app.cli backtest --start 2026-07-23 --end 2026-12-18` |
+
+Backtests download the option candles they need (paced under the FYERS rate limits, stored with coverage, never re-requested) and store every run with its versions, assumptions and data coverage (spec §12.5). Lot sizes come from `backend/app/backtest/reference/lot_sizes.yaml`; dates before its first entry are rejected, not guessed.
 
 While the market is open, the scheduler re-runs the enabled strategies one minute after each 5-minute candle closes and stores new signals (mode `LIVE`); each new confirmed signal from an enabled strategy is then priced on the live option chain and checked by the risk engine (spec §10.4, §11.4). `--no-store` prints signals without saving them; a stored signal is never stored twice (spec §9.1).
 

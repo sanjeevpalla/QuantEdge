@@ -149,3 +149,38 @@ export interface RiskEventOut {
 }
 
 export interface SignalDetail { signal: SignalRow; option_setups: OptionSetupOut[]; risk_events: RiskEventOut[] }
+
+export interface BacktestSummary {
+  id: string; created_at: string | null; status: string; mode: string; start_date: string; end_date: string;
+  underlyings: string[] | null; capital_inr: string | null; trades: number | null; net_pnl: string | null;
+  error: string | null; finished_at: string | null;
+}
+
+export interface BacktestGroupStats {
+  trades: number; net_pnl: string; win_rate_pct: string | null; avg_win: string | null; avg_loss: string | null;
+  expectancy: string | null; avg_r: string | null; profit_factor: string | null; from?: string; to?: string;
+}
+
+export interface BacktestMetrics {
+  overall?: BacktestGroupStats;
+  costs?: Record<string, string> | null;
+  max_drawdown?: string;
+  max_consecutive_losses?: number;
+  largest_loss?: string | null;
+  equity_curve?: { date: string; pnl: string; cumulative: string }[];
+  rejections_by_reason?: Record<string, number>;
+  splits?: Record<string, BacktestGroupStats>;
+  [group: string]: unknown;
+}
+
+export interface BacktestDetail extends BacktestSummary {
+  params: Record<string, unknown>; versions: Record<string, unknown>; coverage: Record<string, unknown>;
+  metrics: BacktestMetrics; assumptions: string[];
+}
+
+export interface BacktestTradeOut {
+  seq: number; trading_date: string; underlying: string; strategy_ids: string[]; direction: string; outcome: string;
+  structure: string | null; entry_ts: string | null; exit_ts: string | null; exit_reason: string | null;
+  lots: number | null; planned_risk: string | null; gross_pnl: string | null; charges: string | null;
+  net_pnl: string | null; r_multiple: string | null; reasons: string[];
+}
