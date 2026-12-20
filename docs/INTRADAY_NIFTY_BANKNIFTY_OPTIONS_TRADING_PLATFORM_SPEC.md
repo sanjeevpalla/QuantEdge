@@ -1,7 +1,7 @@
 # NIFTY & BANKNIFTY Intraday Options Trading Platform
 ## Product, Architecture and Implementation Specification
 
-**Document version:** 1.6  
+**Document version:** 1.7  
 **Status:** Implementation baseline for Claude  
 **V1 deployment target:** Local Windows development machine using Docker Desktop  
 **Primary broker/API:** FYERS API v3  
@@ -12,6 +12,7 @@
 
 | Version | Change |
 |---|---|
+| 1.7 | Live paper trading (Phase 6): §13.1 records the entry and exit model on live quotes, pause and emergency stop, square-off, restart recovery and what is stored; §14.4 records alert kinds, deduplication and Telegram delivery, and what is deferred (dashboard WebSocket, invalidation alerts). |
 | 1.6 | Backtesting (Phase 5): §12.5 records how backtests find contracts (FYERS expiry calendar and per-expiry contract lists), where lot sizes come from (dated reference table from NSE circulars; unknown dates are rejected), the fill and trigger model for OHLC-only option data, and how runs are stored; §10.4 now prices the long-option target at the signal time and rejects a setup whose target premium is not above its entry (`NO_OPTION_REWARD`); §22 item 12 records the first backtest results. |
 | 1.5 | Options and risk (Phase 4): §10.4 records how the option stop is modelled (Black-Scholes repricing at the spot stop, bid-implied volatility, time value left at square-off), the dated charge schedule, liquidity defaults, mode order and the spread margin estimate; §11.4 records what is stored (`option_setups`, `risk_events`, `daily_risk_state`) and the reason codes; §22 item 11 records the measured effect of the ₹500 cap at current lot sizes. |
 | 1.4 | Strategy engine (Phase 3, §9): statuses `REJECTED` (a trigger that failed a shared check) and `SUPPRESSED` (engine conflict rule) added; signals are stored in `strategy_signals` with reason codes; merged same-direction setups share one dedupe key (§9.1); cross-index mode `CUSTOM` for strategies with their own rule (§9.2); strategy parameters live in versioned YAML rulebook files and feature flags in Settings (§9.3); the trading session stays 09:15–15:30 IST and post-15:30 index bars are reference-only (§9.4). |
@@ -684,6 +685,16 @@ If historical options data is unavailable, allow a separate `UNDERLYING_SIGNAL_B
 - Never call FYERS transaction endpoints.
 - Show a persistent UI banner: `PAPER MODE — NO REAL ORDERS ARE SENT`.
 
+### 13.1 Implementation (Phase 6)
+
+- **Entry.** When a live confirmed signal's first allowed setup is selected (§10.4), it is opened at once as a paper position, filled at the quotes it was priced on: buy legs at the ask plus `entry_slippage_ticks`, sell legs at the bid less them. The position, one `paper_orders` row and one `paper_fills` row per leg (with the bid, ask and quote time used) are stored, and the day's `daily_risk_state` books the trade, its counted risk and capital.
+- **Monitor.** A worker task runs every 5 seconds in the session (and at any time while a position is open), one run at a time. It reads best bid/ask for every open leg from FYERS `/data/quotes` (market data only), stamped with the fetch time; a zero or missing bid/ask is missing.
+- **Exits.** Long options: when the bid is at or below the option stop, the position is sold at that bid less `exit_slippage_ticks` (not at the stop level); when the bid reaches the option target, the same. Credit spreads have no stop or target. Every position is closed at the square-off time (default 15:20 IST) at bid (sell legs) / ask (buy legs). A quote older than `max_exit_quote_age_seconds` (default 15) never triggers an exit. If no fresh quote arrives within `last_quote_close_after_minutes` (default 10) of square-off, the position is closed on its last marked quote and flagged `LAST_QUOTE_CLOSE`.
+- **P&L.** Charges for every simulated order use the dated schedule (§10.4). The realised loss counts in full against the day; a loss beyond the planned risk is a stop overrun, stored on the position and flagged. Open positions are marked at bid/ask each run and their unrealised P&L counts toward the daily lock (§11.2).
+- **Controls.** `execution.paper_paused` is a global pause, kept across days and restarts: no new paper entry (the risk engine rejects with `MANUAL_PAUSE`); open positions are still managed. Emergency stop pauses and closes every open position now, on fresh quotes or else the last marked quote (flagged). A single position can be closed manually on a fresh quote. Each action is audited.
+- **Restart recovery.** All state is in PostgreSQL; the monitor reads open positions and the day's risk row on every run. A position still open from an earlier trading day (the stack was down at square-off) is closed on its last marked quote, booked to its own day, flagged `LAST_QUOTE_CLOSE` and logged as a system event; with no quote at all it stays open and is reported.
+- **Paper-only guard.** No module under `app/paper` calls a broker order or transaction endpoint; a test checks the source for order method names.
+
 ## 14. Alerts and dashboard
 
 ### 14.1 Telegram alert payload
@@ -721,6 +732,13 @@ Send follow-up alerts for paper entry, exit, stop, target, invalidation, data di
 - No real-order action in V1.
 - Require confirmation for changing risk limits or strategy rules.
 - Audit every configuration change with old/new value and timestamp.
+
+### 14.4 Implementation (Phase 6)
+
+- Alerts are stored in `alerts` once per dedupe key with their delivery status (`PENDING`, `SENT`, `FAILED` with up to 5 attempts, `SKIPPED` when Telegram is off or not configured) and shown on the Paper Positions page.
+- Kinds: `SETUP_APPROVED` (the §14.1 payload, labelled `PAPER TRADE IDEA — NOT EXECUTED`), `PAPER_ENTRY`, `PAPER_EXIT` (stop, target, square-off, manual, emergency or recovery), `DAILY_RISK_LOCK`, `DATA_DISCONNECT` / `DATA_RECONNECTED` (feed state transitions in market hours) and `PAPER_PAUSED`. A rejected candidate never produces an alert.
+- Telegram: plain-text `sendMessage` through the bot in `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` (`.env`, never stored in the database); delivery runs every 10 seconds. A test message can be sent from Settings.
+- Deferred: the dashboard WebSocket (§15) is replaced by polling (5-15 s); invalidation alerts do not apply because entries are taken immediately on the signal; backtest CSV download is not built yet.
 
 ## 15. REST API outline
 

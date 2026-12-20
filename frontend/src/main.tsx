@@ -11,6 +11,7 @@ import { Audit } from "./pages/Audit";
 import { Chart } from "./pages/Chart";
 import { Signals } from "./pages/Signals";
 import { Backtests } from "./pages/Backtests";
+import { Paper } from "./pages/Paper";
 import "./styles.css";
 
 function App() {
@@ -24,6 +25,7 @@ function App() {
         <Route path="chart" element={<Chart />} />
         <Route path="signals" element={<Signals />} />
         <Route path="backtests" element={<Backtests />} />
+        <Route path="paper" element={<Paper />} />
         <Route path="health" element={<Health />} />
         <Route path="settings" element={<Settings />} />
         <Route path="audit" element={<Audit />} />

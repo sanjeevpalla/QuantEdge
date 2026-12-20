@@ -184,3 +184,23 @@ export interface BacktestTradeOut {
   lots: number | null; planned_risk: string | null; gross_pnl: string | null; charges: string | null;
   net_pnl: string | null; r_multiple: string | null; reasons: string[];
 }
+
+export interface PaperStatus { mode: "LIVE_PAPER" | "PAUSED" | "DISABLED"; active: boolean; open_positions: number; banner: string }
+
+export interface PaperLeg { contract_key: string; symbol: string; side: string; strike: string; option_type: string; entry: string; exit?: string }
+
+export interface PaperPositionOut {
+  id: string; trading_date: string; underlying: string; strategy_ids: string[]; direction: string; structure: string;
+  mode: string; status: "OPEN" | "CLOSED"; expiry: string; lots: number; quantity: number; legs: PaperLeg[];
+  stop_premium: string | null; target_premium: string | null; planned_risk: string; capital: string;
+  opened_at: string; closed_at: string | null; exit_reason: string | null; unrealized_pnl: string | null;
+  last_quotes: Record<string, { bid: string | null; ask: string | null; quote_ts: string }>;
+  last_marked_at: string | null; gross_pnl: string | null; charges: string | null; net_pnl: string | null;
+  overrun: string | null; flags: string[]; signal_id: string;
+  orders?: { id: string; intent: string; reason: string; symbol: string; side: string; quantity: number; created_at: string;
+    fill: { price: string; bid: string | null; ask: string | null; quote_ts: string | null; slippage_ticks: number; flags: string[] } | null }[];
+}
+
+export interface AlertOut { id: string; created_at: string | null; kind: string; status: string; attempts: number; error: string | null; message: string; sent_at: string | null }
+
+export interface TelegramStatus { configured: boolean; enabled: boolean; last_sent_at: string | null }

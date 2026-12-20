@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     login_max_failures: int = 5
     login_lockout_minutes: int = 15
 
+    # Telegram alerts (spec §14.1). Both empty = alerts are stored but not sent.
+    telegram_bot_token: SecretStr = SecretStr("")
+    telegram_chat_id: str = ""
+
     app_timezone: str = "Asia/Kolkata"
     data_dir: Path = Field(default=Path("./data"))
     log_level: str = "INFO"

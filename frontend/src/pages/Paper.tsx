@@ -1,0 +1,120 @@
+import { Fragment, useState } from "react";
+import { api } from "../lib/api";
+import type { AlertOut, PaperPositionOut, PaperStatus } from "../lib/api";
+import { useApi } from "../lib/useApi";
+import { Status } from "../components/Status";
+
+const t = (ts: string | null) =>
+  ts ? new Date(ts).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) : "—";
+const inr = (v: string | null | undefined) => (v === null || v === undefined ? "—" : `₹${Number(v).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`);
+const tone = (v: string | null | undefined) => (v === null || v === undefined ? "" : Number(v) >= 0 ? "notice" : "error");
+const words = (s: string | null) => (s ?? "").replaceAll("_", " ").toLowerCase();
+
+function today(): string {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+}
+
+function Detail({ id, onChanged }: { id: string; onChanged: () => void }) {
+  const { data, error, reload } = useApi<PaperPositionOut>(`/paper/positions/${id}`);
+  const [msg, setMsg] = useState<string | null>(null);
+  if (error) return <p className="error">{error}</p>;
+  if (!data) return <p className="muted small">Loading…</p>;
+
+  async function close() {
+    if (!window.confirm("Close this paper position now at the current bid/ask?")) return;
+    try {
+      await api(`/paper/positions/${id}/close`, { method: "POST" });
+      setMsg(null); reload(); onChanged();
+    } catch (e) { setMsg((e as Error).message); }
+  }
+
+  return (
+    <div className="small">
+      <table className="compact">
+        <thead><tr><th>Time (IST)</th><th>Order</th><th>Contract</th><th>Side</th><th>Qty</th><th>Fill</th><th>Bid / ask then</th><th>Slippage</th></tr></thead>
+        <tbody>
+          {data.orders?.map((o) => (
+            <tr key={o.id}>
+              <td>{t(o.created_at)}</td><td>{o.intent.toLowerCase()} · {words(o.reason)}</td><td>{o.symbol}</td><td>{o.side}</td><td>{o.quantity}</td>
+              <td>{o.fill?.price ?? "—"}</td><td>{o.fill ? `${o.fill.bid ?? "—"} / ${o.fill.ask ?? "—"}` : "—"}</td>
+              <td>{o.fill ? `${o.fill.slippage_ticks} tick(s)` : ""} {o.fill?.flags.join(", ")}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {data.status === "OPEN" && <p><button className="link" onClick={() => void close()}>Close now</button> {msg && <span className="error">{msg}</span>}</p>}
+    </div>
+  );
+}
+
+export function Paper() {
+  const [day, setDay] = useState(today());
+  const [open, setOpen] = useState<string | null>(null);
+  const status = useApi<PaperStatus>("/paper/status", 10_000);
+  const positions = useApi<{ positions: PaperPositionOut[] }>(`/paper/positions?date=${day}`, 5_000);
+  const alerts = useApi<{ alerts: AlertOut[] }>(`/alerts?date=${day}&limit=50`, 15_000);
+  const rows = positions.data?.positions ?? [];
+  const closedNet = rows.filter((p) => p.status === "CLOSED").reduce((s, p) => s + Number(p.net_pnl ?? 0), 0);
+  const openMtm = rows.filter((p) => p.status === "OPEN").reduce((s, p) => s + Number(p.unrealized_pnl ?? 0), 0);
+
+  return (
+    <>
+      <h1>Paper positions {status.data && <Status value={status.data.mode.toLowerCase()} />}</h1>
+      <p className="lead">
+        Simulated positions opened by the risk engine on live option quotes. Long options exit when the bid crosses the option stop or target
+        (filled at that bid, not the stop level); spreads close at square-off. Nothing is sent to a broker.
+      </p>
+      <div className="toolbar">
+        <label>Date <input type="date" value={day} onChange={(e) => setDay(e.target.value)} /></label>
+        <span className="small">Closed net <strong className={tone(String(closedNet))}>{inr(String(closedNet))}</strong> · open (marked at bid/ask) <strong className={tone(String(openMtm))}>{inr(String(openMtm))}</strong></span>
+      </div>
+      {positions.error && <p className="error">{positions.error}</p>}
+      {positions.data && rows.length === 0 && <p className="muted">No paper positions on this date.</p>}
+      {rows.length > 0 && (
+        <table>
+          <thead><tr><th>Opened</th><th>Index</th><th>Strategy</th><th>Structure</th><th>Legs (entry → exit)</th><th>Lots</th>
+            <th>Stop / target</th><th>Planned risk</th><th>Status</th><th>P&amp;L</th></tr></thead>
+          <tbody>
+            {rows.map((p) => (
+              <Fragment key={p.id}>
+                <tr className="clickable" onClick={() => setOpen(open === p.id ? null : p.id)}>
+                  <td>{t(p.opened_at)}</td>
+                  <td>{p.underlying} <span className="muted small">{p.direction}</span></td>
+                  <td>{p.strategy_ids.join(" + ")}</td>
+                  <td className="small">{words(p.structure)}<div className="muted">exp. {p.expiry}</div></td>
+                  <td className="small">{p.legs.map((l) => <div key={l.contract_key}>{l.side} {l.strike} {l.option_type} {l.entry} → {l.exit ?? "…"}</div>)}</td>
+                  <td>{p.lots} <span className="muted small">({p.quantity})</span></td>
+                  <td className="small">{p.stop_premium ?? "—"} / {p.target_premium ?? "—"}</td>
+                  <td>{inr(p.planned_risk)}</td>
+                  <td>{p.status === "OPEN" ? <Status value="live" /> : <span className="small">{words(p.exit_reason)} {t(p.closed_at)}</span>}
+                    {p.flags.length > 0 && <div className="small error">{p.flags.map(words).join(", ")}</div>}</td>
+                  <td className={tone(p.status === "OPEN" ? p.unrealized_pnl : p.net_pnl)}>
+                    {p.status === "OPEN" ? <>{inr(p.unrealized_pnl)} <div className="muted small">marked {t(p.last_marked_at)}</div></>
+                      : <>{inr(p.net_pnl)} <div className="muted small">charges {inr(p.charges)}{p.overrun && Number(p.overrun) > 0 ? ` · overrun ${inr(p.overrun)}` : ""}</div></>}
+                  </td>
+                </tr>
+                {open === p.id && <tr><td colSpan={10}><Detail id={p.id} onChanged={positions.reload} /></td></tr>}
+              </Fragment>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <h2>Alerts</h2>
+      {alerts.data && alerts.data.alerts.length === 0 && <p className="muted small">No alerts on this date.</p>}
+      {alerts.data && alerts.data.alerts.length > 0 && (
+        <table className="compact">
+          <thead><tr><th>Time</th><th>Kind</th><th>Telegram</th><th>Message</th></tr></thead>
+          <tbody>
+            {alerts.data.alerts.map((a) => (
+              <tr key={a.id}>
+                <td>{t(a.created_at)}</td><td className="small">{words(a.kind)}</td>
+                <td><Status value={a.status.toLowerCase()} />{a.error && <div className="small muted">{a.error}</div>}</td>
+                <td className="small" style={{ whiteSpace: "pre-line" }}>{a.message}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}

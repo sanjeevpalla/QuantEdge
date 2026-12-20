@@ -121,8 +121,15 @@ class AlertsSection(_Strict):
 
 
 class ExecutionSection(_Strict):
+    """Paper engine (spec §13). `paper_paused` is the global pause: no new paper entries on any day until resumed;
+    open positions are still managed to their exit."""
+
     paper_trading_enabled: bool = True
     live_orders_enabled: Literal[False] = False
+    paper_paused: bool = False
+    exit_slippage_ticks: int = Field(1, ge=0, le=20)  # ticks worse than the bid (sell) or ask (buy) on exits
+    max_exit_quote_age_seconds: int = Field(15, ge=2, le=120)  # older quotes never trigger an exit
+    last_quote_close_after_minutes: int = Field(10, ge=1, le=60)  # square-off with no fresh quote: last quote
 
 
 class ReconciliationSection(_Strict):

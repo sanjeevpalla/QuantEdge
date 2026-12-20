@@ -155,3 +155,41 @@ def run_backtest(run_id: str) -> dict:
             mark(run, "FAILED", f"{type(exc).__name__}: {exc}"[:1000])
         return {"failed": run_id}
     return {"done": run_id}
+
+
+@celery.task(ignore_result=True)
+def paper_monitor() -> dict:
+    """Every 5 seconds: manage open paper positions on live quotes (stop, target, square-off), mark them to
+    market, recover positions left open by a restart, and raise feed/lock alerts (spec §13). One run at a time."""
+    from datetime import time as dtime
+
+    from sqlalchemy import exists, select
+
+    from app.db.models import PaperPosition
+    from app.options.service import current_health
+    from app.paper.service import fyers_quote_fetcher, monitor
+
+    now = now_utc()
+    local = now.astimezone(IST)
+    in_window = local.weekday() < 5 and dtime(9, 14) <= local.time() <= dtime(15, 50)
+    redis = Redis.from_url(get_settings().redis_url)
+    if not redis.set("paper:monitor:lock", now.isoformat(), nx=True, ex=30):
+        return {"skipped": "another run in progress"}
+    try:
+        with session_scope() as db:
+            if not in_window and not db.scalar(select(exists().where(PaperPosition.status == "OPEN"))):
+                return {"idle": True}
+            health = current_health(db, now)
+            return monitor(db, fyers_quote_fetcher(db), now, feed_ok=health.feed_ok,
+                           market_open=health.market_open)
+    finally:
+        redis.delete("paper:monitor:lock")
+
+
+@celery.task(ignore_result=True)
+def deliver_alerts() -> dict:
+    """Send pending alerts to Telegram (or mark them SKIPPED when Telegram is off or not configured)."""
+    from app.paper.alerts import deliver_pending
+
+    with session_scope() as db:
+        return deliver_pending(db)

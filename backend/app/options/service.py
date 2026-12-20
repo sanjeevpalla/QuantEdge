@@ -1,7 +1,7 @@
 """Options and risk service (DB + FYERS layer): confirmed signal -> option setups -> risk decision -> stored.
 
-Phase 4 stops at the decision: no paper order is placed (that is Phase 6). An allowed setup is marked
-`selected`; nothing counts as an opened trade yet.
+The first allowed setup is marked `selected`; for a live signal with paper trading active it is opened as a
+paper position (Phase 6, `app.paper.service`).
 """
 
 import json
@@ -110,9 +110,10 @@ def day_risk(db: Session, d: date, config: AppConfig) -> DayRisk:
                              capital_in_use=0, locks=[], manual_pause=False)
         db.add(row)
         db.flush()
+    paused = row.manual_pause or config.execution.paper_paused or not config.execution.paper_trading_enabled
     return DayRisk(d, Decimal(row.start_capital), row.opened_trades, Decimal(row.realized_pnl),
                    Decimal(row.unrealized_pnl), Decimal(row.charges), Decimal(row.open_risk),
-                   Decimal(row.capital_in_use), frozenset(row.locks), row.manual_pause)
+                   Decimal(row.capital_in_use), frozenset(row.locks), paused)
 
 
 def limits_for(day: DayRisk, config: AppConfig) -> RiskLimits:
@@ -191,6 +192,7 @@ def prepare_signal(db: Session, sig: StrategySignal, fetcher: ChainFetcher | Non
     enabled = sig.strategy_id in config.strategies.enabled and not sig.research
     decisions: list[RiskDecision] = []
     selected = False
+    chosen = None
     for st in setups:
         dec = evaluate(st, day, limits, health, day.start_capital, strategy_enabled=enabled)
         row = OptionSetupRow(signal_id=sig.id, trading_date=d, underlying=sig.underlying, structure=st.structure,
@@ -202,13 +204,21 @@ def prepare_signal(db: Session, sig: StrategySignal, fetcher: ChainFetcher | Non
                              payload=st.as_dict() | ({"chain_error": chain_error} if chain_error else {}))
         db.add(row)
         db.flush()
-        db.add(RiskEvent(trading_date=d, signal_id=sig.id, option_setup_id=row.id, allowed=dec.allowed,
-                         lots=dec.lots, risk_inr=dec.risk_inr, state=dec.state.value, reasons=list(dec.reasons),
-                         remaining_daily_risk=dec.remaining_daily_risk, per_trade_cap=dec.per_trade_cap,
-                         details=dec.as_dict() | {"settings_version": version, "structure": st.structure}))
+        ev = RiskEvent(trading_date=d, signal_id=sig.id, option_setup_id=row.id, allowed=dec.allowed,
+                       lots=dec.lots, risk_inr=dec.risk_inr, state=dec.state.value, reasons=list(dec.reasons),
+                       remaining_daily_risk=dec.remaining_daily_risk, per_trade_cap=dec.per_trade_cap,
+                       details=dec.as_dict() | {"settings_version": version, "structure": st.structure})
+        db.add(ev)
+        if dec.allowed and not selected:
+            db.flush()
+            chosen = (st, row, ev, dec)
         selected = selected or dec.allowed
         decisions.append(dec)
-    persist_locks(db, day, limits)
+    if chosen is not None and sig.mode == "LIVE":
+        from app.paper.service import open_position
+
+        open_position(db, sig, *chosen, config, now, chain.fetched_at if chain else None)
+    persist_locks(db, day_risk(db, d, config), limits)
     db.flush()
     return decisions
 

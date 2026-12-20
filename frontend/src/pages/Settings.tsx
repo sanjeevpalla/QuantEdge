@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api, ApiError, type FyersStatus, type SettingsOut, type StrategyCatalogue } from "../lib/api";
+import { api, ApiError, type FyersStatus, type SettingsOut, type StrategyCatalogue, type TelegramStatus } from "../lib/api";
 import { useApi } from "../lib/useApi";
 import { Status } from "../components/Status";
 
@@ -124,6 +124,15 @@ function CapitalCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: Settin
 function AlertsCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: SettingsOut) => void }) {
   const alerts = data.config.alerts as Record<string, boolean>;
   const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const tg = useApi<TelegramStatus>("/integrations/telegram/status");
+
+  async function test() {
+    try {
+      await api("/integrations/telegram/test", { method: "POST" });
+      setNote("Test message sent."); setError(null); tg.reload();
+    } catch (e) { setError(errorText(e)); }
+  }
 
   async function toggle(key: string) {
     try {
@@ -135,7 +144,13 @@ function AlertsCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: Setting
   return (
     <section className="card">
       <h2>Alerts</h2>
-      <label className="check"><input type="checkbox" checked={alerts.telegram_enabled} onChange={() => void toggle("telegram_enabled")} /> Telegram alerts (connection arrives in Phase 6)</label>
+      <label className="check"><input type="checkbox" checked={alerts.telegram_enabled} onChange={() => void toggle("telegram_enabled")} /> Telegram alerts</label>
+      <p className="small muted">
+        {tg.data?.configured
+          ? <>Bot configured{tg.data.last_sent_at ? ` · last sent ${new Date(tg.data.last_sent_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}` : ""}. <button className="link" onClick={() => void test()}>Send a test message</button></>
+          : <>Not configured: set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env and restart. Alerts are still stored and shown on the Paper page.</>}
+      </p>
+      {note && <p className="notice small">{note}</p>}
       <label className="check"><input type="checkbox" checked={alerts.dashboard_enabled} onChange={() => void toggle("dashboard_enabled")} /> Dashboard alerts</label>
       {error && <p className="error">{error}</p>}
     </section>

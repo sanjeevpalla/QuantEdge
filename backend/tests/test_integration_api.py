@@ -246,6 +246,138 @@ def test_options_and_risk_pipeline(client):
     assert r.status_code == 200 and r.json()["per_trade_cap"] == "500.00"
 
 
+def test_paper_trading_pipeline(client):
+    """Approved setup -> paper entry; live quotes -> stop exit at the bid; alerts; pause; restart recovery
+    (spec §13, §14.1, §19 Phase 6)."""
+    from datetime import UTC, date, datetime, timedelta
+    from decimal import Decimal
+
+    from sqlalchemy import select
+
+    from app.db.models import (
+        Alert,
+        DailyRiskState,
+        OptionSetupRow,
+        PaperFill,
+        PaperOrder,
+        PaperPosition,
+        RiskEvent,
+        StrategySignal,
+    )
+    from app.db.session import session_scope
+    from app.options.service import prepare_signal
+    from app.paper.alerts import deliver_pending
+    from app.paper.service import monitor, set_paused
+    from app.risk.engine import Health
+    from app.settings.service import update_section
+
+    now = datetime(2026, 12, 21, 4, 21, tzinfo=UTC)  # 09:51 IST
+    ok = Health(True, True, True, True)
+    rows = []
+    for k in (25600, 25650, 25700, 25750, 25800):
+        for ot in ("CE", "PE"):
+            tv = 60 - 0.3 * abs(k - 25710)
+            price = (max(25710 - k, 0) if ot == "CE" else max(k - 25710, 0)) + tv
+            rows.append({"strike_price": k, "option_type": ot, "symbol": f"NSE:NIFTY26D22{k}{ot}",
+                         "bid": round(price, 1), "ask": round(price, 1) + 0.5, "ltp": price, "oi": 2_000_000,
+                         "volume": 5_000_000})
+    chain = {"s": "ok", "data": {"optionsChain": [{"strike_price": -1, "option_type": "", "ltp": 25710}, *rows]}}
+
+    def signal(key):
+        return StrategySignal(dedupe_key=key, trading_date=date(2026, 12, 21), underlying="NIFTY",
+                              strategy_id="S01", strategy_ids=["S01"], rule_versions={"S01": "0.2.0"},
+                              status="CONFIRMED", direction="LONG", candle_ts=now - timedelta(minutes=6),
+                              candle_number=7, entry=Decimal("25710"), stop=Decimal("25690"),
+                              targets=[{"name": "2R", "price": "25750", "r_multiple": "2"}], reason_codes=[],
+                              flags=[], explanation="test", payload={}, mode="LIVE", research=False,
+                              context_version="1.1.0", settings_version=1)
+
+    with session_scope() as db:
+        update_section(db, "strategies", {"enabled": ["S01"]}, "test")
+        update_section(db, "alerts", {"telegram_enabled": True}, "test")
+        db.get(DailyRiskState, date(2026, 12, 21)).start_capital = Decimal(10_000_000)  # room for one lot
+        sig = signal("test|NIFTY|S01@0.2.0|LONG|paper")
+        db.add(sig)
+        db.flush()
+        decisions = prepare_signal(db, sig, lambda und, exp, n: chain, now=now, health=ok)
+        assert decisions[0].allowed, decisions[0].reasons
+        pos = db.scalar(select(PaperPosition).where(PaperPosition.signal_id == sig.id))
+        assert pos.status == "OPEN" and pos.structure == "LONG_CALL" and pos.lots >= 1
+        day = db.get(DailyRiskState, date(2026, 12, 21))
+        assert day.opened_trades == 1 and day.open_risk == pos.planned_risk
+        leg = pos.legs[0]
+        stop = Decimal(pos.stop_premium)
+        pos_id = pos.id
+
+        quotes = {"s": "ok", "d": [{"n": leg["symbol"], "s": "ok", "v": {"bid": float(stop - 5),
+                                                                         "ask": float(stop - Decimal("4.5"))}}]}
+        out = monitor(db, lambda syms: quotes, now + timedelta(minutes=2), feed_ok=True, market_open=True)
+        assert out["closed"] == [{"id": str(pos_id), "reason": "STOP"}]
+        pos = db.get(PaperPosition, pos_id)
+        assert pos.status == "CLOSED" and pos.legs[0]["exit"] == str(stop - 5 - Decimal("0.05"))
+        assert pos.net_pnl < 0 and pos.net_pnl == pos.gross_pnl - pos.charges
+        day = db.get(DailyRiskState, date(2026, 12, 21))
+        assert day.open_risk == 0 and day.capital_in_use == 0 and day.realized_pnl == pos.gross_pnl
+        orders = db.scalars(select(PaperOrder).where(PaperOrder.position_id == pos_id)).all()
+        assert sorted(o.intent for o in orders) == ["ENTRY", "EXIT"]
+        assert len(db.scalars(select(PaperFill).where(PaperFill.order_id.in_([o.id for o in orders]))).all()) == 2
+        kinds = {a.kind for a in db.scalars(select(Alert).where(Alert.trading_date == date(2026, 12, 21)))}
+        assert {"SETUP_APPROVED", "PAPER_ENTRY", "PAPER_EXIT"} <= kinds
+        setup_alert = db.scalar(select(Alert).where(Alert.kind == "SETUP_APPROVED"))
+        assert setup_alert.message.startswith("PAPER TRADE IDEA — NOT EXECUTED")
+        sent: list[str] = []
+        assert deliver_pending(db, sender=sent.append)["sent"] >= 3 and len(sent) >= 3
+
+        # Pause: no new entry, the risk engine says why.
+        set_paused(db, True, "test")
+        sig2 = signal("test|NIFTY|S01@0.2.0|LONG|paused")
+        db.add(sig2)
+        db.flush()
+        d2 = prepare_signal(db, sig2, lambda und, exp, n: chain, now=now + timedelta(minutes=3), health=ok)
+        assert not any(d.allowed for d in d2) and "MANUAL_PAUSE" in d2[0].reasons
+        set_paused(db, False, "test")
+
+        # Restart recovery: a position left open on an earlier day closes on its last quote, flagged.
+        setup_row = db.scalar(select(OptionSetupRow).where(OptionSetupRow.signal_id == sig2.id))
+        ev = db.scalar(select(RiskEvent).where(RiskEvent.option_setup_id == setup_row.id))
+        db.add(DailyRiskState(trading_date=date(2026, 12, 18), start_capital=100000, opened_trades=1,
+                              realized_pnl=0, unrealized_pnl=0, charges=0, open_risk=400, capital_in_use=6000,
+                              locks=[], manual_pause=False))
+        old = PaperPosition(trading_date=date(2026, 12, 18), signal_id=sig2.id, option_setup_id=setup_row.id,
+                            risk_event_id=ev.id, underlying="NIFTY", strategy_ids=["S01"], direction="LONG",
+                            structure="LONG_CALL", mode="BUY_OPTIONS", status="OPEN", expiry=date(2026, 12, 22),
+                            lots=1, lot_size=65, quantity=65, legs=[leg | {"entry": "90"}], stop_premium=80,
+                            target_premium=110, planned_risk=400, capital=6000,
+                            opened_at=now - timedelta(days=3), unrealized_pnl=0, flags=[],
+                            last_quotes={leg["contract_key"]: {"bid": "95", "ask": "95.5",
+                                                               "quote_ts": (now - timedelta(days=3)).isoformat()}},
+                            payload={})
+        db.add(old)
+        db.flush()
+        out = monitor(db, None, now + timedelta(minutes=4))
+        assert {"id": str(old.id), "reason": "RECOVERY_CLOSE"} in out["closed"]
+        assert "LAST_QUOTE_CLOSE" in old.flags and old.net_pnl is not None
+        assert db.get(DailyRiskState, date(2026, 12, 18)).open_risk == 0
+
+    csrf = _login(client)
+    h = {"X-CSRF-Token": csrf}
+    st = client.get("/api/v1/paper/status").json()
+    assert st["mode"] == "LIVE_PAPER" and st["banner"] == "PAPER MODE — NO REAL ORDERS ARE SENT"
+    assert client.post("/api/v1/paper/pause", headers=h).json()["mode"] == "PAUSED"
+    assert client.post("/api/v1/paper/resume", headers=h).json()["mode"] == "LIVE_PAPER"
+    closed = client.get("/api/v1/paper/positions?status=CLOSED").json()["positions"]
+    assert str(pos_id) in [p["id"] for p in closed]
+    detail = client.get(f"/api/v1/paper/positions/{pos_id}").json()
+    assert len(detail["orders"]) == 2 and detail["orders"][0]["fill"]["price"]
+    j = client.get("/api/v1/paper/journal?date=2026-12-21").json()
+    assert any(e["position"] and e["position"]["id"] == str(pos_id) for e in j["entries"])
+    assert client.get("/api/v1/alerts?date=2026-12-21").json()["alerts"]
+    tg = client.get("/api/v1/integrations/telegram/status").json()
+    assert tg["configured"] is False
+    assert client.post("/api/v1/integrations/telegram/test", headers=h).status_code == 409
+    assert client.post(f"/api/v1/paper/positions/{pos_id}/close", headers=h).status_code == 409
+
+
 def test_backtest_api_spot_study(client, monkeypatch):
     """POST validates and queues; the task runs a spot-only study over seeded candles (spec §12, §15)."""
     from app.worker import tasks

@@ -403,3 +403,98 @@ class BacktestTrade(Base):
     r_multiple: Mapped[Decimal | None] = mapped_column(Numeric(10, 3))
     reasons: Mapped[list[str]] = mapped_column(JSONB, default=list)
     payload: Mapped[dict] = mapped_column(JSONB)  # legs, fills, costs, data sources (reconciliation ids)
+
+
+class PaperPosition(Base):
+    """A simulated position (spec §13, §16 `paper_positions`). Never a broker position."""
+
+    __tablename__ = "paper_positions"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    trading_date: Mapped[date] = mapped_column(Date, index=True)
+    signal_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("strategy_signals.id"), unique=True)
+    option_setup_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("option_setups.id"))
+    risk_event_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("risk_events.id"))
+    underlying: Mapped[str] = mapped_column(String(20))
+    strategy_ids: Mapped[list[str]] = mapped_column(JSONB)
+    direction: Mapped[str] = mapped_column(String(5))
+    structure: Mapped[str] = mapped_column(String(20))
+    mode: Mapped[str] = mapped_column(String(24))
+    status: Mapped[str] = mapped_column(String(8), index=True)  # OPEN | CLOSED
+    expiry: Mapped[date] = mapped_column(Date)
+    lots: Mapped[int] = mapped_column(Integer)
+    lot_size: Mapped[int] = mapped_column(Integer)
+    quantity: Mapped[int] = mapped_column(Integer)
+    legs: Mapped[list[dict]] = mapped_column(JSONB)  # contract_key, symbol, side, strike, option_type, tick, entry
+    stop_premium: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    target_premium: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    planned_risk: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    capital: Mapped[Decimal] = mapped_column(Numeric(16, 2))
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    exit_reason: Mapped[str | None] = mapped_column(String(24))
+    unrealized_pnl: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    last_quotes: Mapped[dict] = mapped_column(JSONB, default=dict)  # contract_key -> bid, ask, quote_ts
+    last_marked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    gross_pnl: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    charges: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    net_pnl: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    overrun: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    flags: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    payload: Mapped[dict] = mapped_column(JSONB, default=dict)
+
+
+class PaperOrder(Base):
+    """A simulated order intent (spec §16 `paper_orders`). Not a broker order; nothing is sent anywhere."""
+
+    __tablename__ = "paper_orders"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    position_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("paper_positions.id"), index=True)
+    trading_date: Mapped[date] = mapped_column(Date, index=True)
+    intent: Mapped[str] = mapped_column(String(8))  # ENTRY | EXIT
+    reason: Mapped[str] = mapped_column(String(24))
+    contract_key: Mapped[str] = mapped_column(String(80))
+    provider_symbol: Mapped[str] = mapped_column(String(60))
+    side: Mapped[str] = mapped_column(String(4))
+    quantity: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(10))  # FILLED
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PaperFill(Base):
+    """Simulated fill with the quote it was taken from (spec §16 `paper_fills`)."""
+
+    __tablename__ = "paper_fills"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    order_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("paper_orders.id"), index=True)
+    contract_key: Mapped[str] = mapped_column(String(80))
+    side: Mapped[str] = mapped_column(String(4))
+    quantity: Mapped[int] = mapped_column(Integer)
+    price: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    bid: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    ask: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    quote_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    slippage_ticks: Mapped[int] = mapped_column(Integer)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    flags: Mapped[list[str]] = mapped_column(JSONB, default=list)
+
+
+class Alert(Base):
+    """A notification and its delivery status (spec §14.1, §16 `alerts`). One row per dedupe key."""
+
+    __tablename__ = "alerts"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    dedupe_key: Mapped[str] = mapped_column(String(200), unique=True)
+    trading_date: Mapped[date] = mapped_column(Date, index=True)
+    kind: Mapped[str] = mapped_column(String(24))
+    channel: Mapped[str] = mapped_column(String(12))  # TELEGRAM
+    message: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(10), index=True)  # PENDING | SENT | FAILED | SKIPPED
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    payload: Mapped[dict] = mapped_column(JSONB, default=dict)

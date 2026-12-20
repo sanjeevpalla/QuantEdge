@@ -25,3 +25,9 @@ class FyersQuoteClient:
     def option_chain(self, index_symbol: str, expiry: date, strike_count: int) -> dict:
         return self._fyers.optionchain(data={"symbol": index_symbol, "strikecount": strike_count,
                                              "timestamp": str(expiry_timestamp(expiry))})
+
+    def quotes(self, symbols: list[str]) -> dict:
+        """Best bid/ask for up to 50 symbols (`/data/quotes`). Market data only."""
+        if len(symbols) > 50:
+            raise ValueError("at most 50 symbols per quotes call")
+        return self._fyers.quotes(data={"symbols": ",".join(symbols)})

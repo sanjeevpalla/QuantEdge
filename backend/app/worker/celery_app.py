@@ -23,6 +23,9 @@ celery.conf.update(
         # One minute after each 5m candle closes (the feed stores it once final).
         "evaluate-strategies": {"task": "app.worker.tasks.evaluate_strategies",
                                 "schedule": crontab(minute="1-59/5", hour="9-15", day_of_week="mon-fri")},
+        # Paper engine (spec §13): exits on live quotes, square-off, restart recovery; then alert delivery.
+        "paper-monitor": {"task": "app.worker.tasks.paper_monitor", "schedule": 5.0},
+        "deliver-alerts": {"task": "app.worker.tasks.deliver_alerts", "schedule": 10.0},
         "postclose-backfill": {"task": "app.worker.tasks.postclose_backfill",
                                "schedule": crontab(hour=15, minute=45, day_of_week="mon-fri")},
     },
