@@ -53,3 +53,42 @@ export interface SystemHealth {
 }
 
 export interface AuditEntry { ts: string; actor: string; action: string; entity: string; details: Record<string, unknown> | null }
+
+export interface StrategyInfo {
+  strategy_id: string;
+  name: string;
+  version: string;
+  status: string;
+  direction: string;
+  source_pages: string;
+  cross_index: string;
+  allowed_sessions: string[];
+  enabled: boolean;
+  emits_signals: boolean;
+}
+
+export interface StrategyCatalogue { rulebook_version: string; strategies: StrategyInfo[] }
+
+export interface SignalTarget { name: string; price: string; r_multiple: string }
+
+export interface SignalRow {
+  id: string;
+  dedupe_key: string;
+  trading_date: string;
+  underlying: string;
+  strategy_id: string;
+  strategy_ids: string[];
+  status: string;
+  direction: string | null;
+  candle_ts: string;
+  candle_number: number;
+  entry: string | null;
+  stop: string | null;
+  targets: SignalTarget[] | null;
+  reason_codes: string[];
+  flags: string[];
+  explanation: string;
+  mode: string;
+  research: boolean;
+  rule_versions: Record<string, string>;
+}

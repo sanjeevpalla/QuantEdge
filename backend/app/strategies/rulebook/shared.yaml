@@ -1,0 +1,31 @@
+# Shared parameters, rulebook §2 (approved by the owner 2026-12-20). Percentages are % of price.
+version: 0.16.0
+session:
+  opening: {start: "09:15", end: "10:30"}
+  midday: {start: "10:30", end: "13:30"}
+  late_afternoon: {start: "13:30", end: "15:00"}
+  last_entry_time: "15:00"        # a trigger candle must close by this time
+  square_off_time: "15:20"
+candle:
+  doji_max_body_ratio: 0.10
+  marubozu_min_body_ratio: 0.80
+  strong_min_body_ratio: 0.60
+  pin_min_wick_to_body: 2
+  pin_min_wick_ratio: 0.60
+  big_first_candle_multiple: 1.5
+  average_first_candle_multiple: 1.0
+  first_candle_median_sessions: 20
+  big_breakout_range_multiple: 1.5
+# near-level tolerance, gap sizes and swing size come from Settings -> context (one source of truth)
+room_min_reward_multiple: 2.0
+stop:
+  policy: STRUCTURAL_FIRST
+  buffer_pct: 0.03
+  max_distance_pct: 0.60
+target:
+  policy: NEAREST_OF
+  r_multiple: 2
+  min_rr: 1.5
+  trailing_enabled: false
+use_previous_day_first_candle: true
+approval: {approved_by: owner, approved_at: 2026-12-20, rulebook: 0.16.0}

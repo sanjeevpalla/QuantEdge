@@ -1,0 +1,21 @@
+strategy_id: S07
+name: RCR - Red Candle Retracement
+version: 0.2.0
+enabled: false
+status: READY
+source_pages: "64-67"
+direction: SHORT
+required_levels: [FIRST_CANDLE, PREVIOUS_DAY_FIRST_CANDLE, CPR, INTRADAY_SWING_LOWS]
+cross_index: BLOCK_ON_OPPOSING_MAJOR_LEVEL
+allowed_sessions: [opening, midday]
+params:
+  require_cpr_confluence: false
+  min_pullback_pct: 0
+  use_previous_day_first_candle: true
+provenance:
+  setup: SOURCE_EXPLICIT
+  allowed_sessions: USER_APPROVED_PARAMETER
+  params.require_cpr_confluence: USER_APPROVED_PARAMETER
+  params.min_pullback_pct: USER_APPROVED_PARAMETER
+  params.use_previous_day_first_candle: USER_APPROVED_PARAMETER
+approval: {approved_by: owner, approved_at: 2026-12-20}

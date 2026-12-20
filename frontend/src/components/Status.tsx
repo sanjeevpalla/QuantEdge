@@ -4,6 +4,7 @@ const TONE: Record<string, string> = {
   market_closed: "neutral", outside_market_hours: "neutral", not_running: "neutral", not_available: "neutral",
   stale: "warn", degraded: "warn", not_started: "neutral", missing: "warn",
   down: "bad", "false": "bad",
+  confirmed: "good", rejected: "bad", suppressed: "warn", enabled: "good", disabled: "neutral",
 };
 
 export function Status({ value }: { value: string | boolean }) {

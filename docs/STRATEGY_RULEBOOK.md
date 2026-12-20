@@ -1,11 +1,11 @@
 # QuantEdge Strategy Rulebook
 
-**Rulebook version:** 0.16.0 (shared parameters and all strategies S01–S15 approved 2026-12-20)
+**Rulebook version:** 0.17.0 (shared parameters and all strategies S01–S15 approved 2026-12-20; implementation notes §8 added)
 **Date:** 2026-12-20
 **Source:** *Day Trading with Pivot Points & Price Action* (Vikram Prabhu, 2019), file `docs/Price Action Day Trading for Nifty & BankNifty.pdf`, 104 pages. Page numbers below are the book's printed page numbers, which equal the PDF page numbers.
 **Spec reference:** `INTRADAY_NIFTY_BANKNIFTY_OPTIONS_TRADING_PLATFORM_SPEC.md` v1.2, §4 and §9.
 
-> **Status: all 15 strategies (S01–S15) are `READY` (approved 2026-12-20).** None is implemented yet; each stays `enabled: false` until its code and fixtures pass. Each one depended on at least one qualitative term ("big candle", "near", "room to move", "small consolidation") that this rulebook turns into a named parameter with a *proposed* default. Proposed defaults are not source rules. A strategy may be marked `READY` only after the user approves its parameters and its stop/target policy (spec §4.4, §4.5).
+> **Status: all 15 strategies (S01–S15) are `READY` (approved 2026-12-20).** All 15 are implemented (Phase 3, rule version 0.2.0) with passing fixtures; each starts disabled and is switched on in Settings (spec v1.4 §9.3). §8 records how the code reads the rules where the wording left a choice. Each one depended on at least one qualitative term ("big candle", "near", "room to move", "small consolidation") that this rulebook turns into a named parameter with a *proposed* default. Proposed defaults are not source rules. A strategy may be marked `READY` only after the user approves its parameters and its stop/target policy (spec §4.4, §4.5).
 >
 > **Approval log:** 2026-12-20 — user approved all shared parameters in §2 (session buckets, CPR width, virgin CPR, swing/turning points, gaps, candle classification and confirmation patterns, proximity and room, stop/target policy, cross-index rule, previous-day first candle) and the conflict rule in §3, as proposed in v0.1.0. Strategy-specific parameters in §4 remain proposals.
 > 2026-12-20 — user approved S04 Evening Star with the proposed parameters (latest trigger candle 12, retest disabled) and chose to cancel the setup on a candle close above candle 1's high.
@@ -736,3 +736,25 @@ A strategy moves from `NOT_READY` to `READY` when every item below is approved f
 | S15 GCBO | 0 (resolved) | CPR block by symmetry (0.10%), no strong-candle rule | [x] 2026-12-20 |
 
 **Suggested order of approval** (fewest open questions and most explicit rules first): ~~S04 Evening Star~~ (approved), ~~S01 OD~~ (approved), ~~S03 PPT~~ (approved), ~~S14 RCBO~~ (approved), ~~S15 GCBO~~ (approved), ~~S02 ODR~~ (approved), ~~S13 CPRBO~~ (approved), ~~S05 Morning Star~~ (approved), ~~S06 Virgin CPR~~ (approved), ~~S07 RCR~~ (approved), ~~S08 GCR~~ (approved), ~~S09 Gap Up Rejection~~ (approved), ~~S10 Gap Down Rejection~~ (approved), ~~S11 M~~ (approved), ~~S12 W~~ (approved). All strategies approved.
+
+## 8. Implementation notes (Phase 3)
+
+The code is in `backend/app/strategies/`; the approved parameters are in `rulebook/*.yaml`. Where the approved wording allowed more than one reading, the code does the following. Each item can be changed by a rulebook decision, which bumps the affected strategies' rule versions.
+
+**Shared rules**
+
+1. **Target and room (§2.9).** Levels beyond the entry are walked from nearest outwards. A level 2R or further away means the target is 2R. A level 1.5R–2R away becomes the target. A §2.8 major level closer than 1.5R blocks 2R and rejects the trade (`INSUFFICIENT_ROOM`). An intraday swing closer than 1.5R is passed over, because it is a level target but not a major level, and exiting there would give less than 1.5R. S01 OD keeps its stricter room filter: the nearest major level must be at least 2R away.
+2. **Session (§2.1).** The trigger candle's *close* time must fall inside one of the strategy's allowed buckets and by 15:00.
+3. **"Broken" previous-day reference (§2.11).** The previous day's candle 1 counts as broken once any later candle of that day closed beyond it.
+4. **Size of the previous day's candle 1.** It is classed against the same 20-session median of first-candle ranges as today's candle 1.
+5. **Conflicts (§3).** S09 suppresses S04 only when S09 is `CONFIRMED`. When confirmed same-direction setups merge, the merged signal uses the widest of their stops.
+6. **Missing data.** A gap in today's candles stops evaluation at the gap (`DATA_INCOMPLETE`). Missing or gapped other-index candles reject the trigger (`CROSS_INDEX_DATA_MISSING`).
+
+**Per strategy**
+
+- **S02 ODR:** when several resistances sit within 0.15% above candle 1, the highest one is used for the cancellation rule and the stop.
+- **S07 RCR, S08 GCR, S14 RCBO, S15 GCBO:** the reference candle can be confirmed from candle 2 onwards.
+- **S10 Gap Down Rejection:** the breakout candle can be the gap-fill candle itself.
+- **S15 GCBO:** the trigger needs a close more than 0.10% below the reference low (`break_beyond_pct`), matching the S08 overshoot hand-over.
+
+**First replay (research mode, 2026-07-23 to 2026-12-18, both indices, all strategies).** 364 triggers, of which 30 were `CONFIRMED`. Most rejections came from a major level within 1.5R of the entry (`INSUFFICIENT_ROOM`), then the cross-index filter and the CPR-width rule of S13. That is the approved rules working as written, not a data problem.

@@ -13,3 +13,11 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if "integration" in item.keywords:
             item.add_marker(skip)
+
+
+@pytest.fixture(scope="session")
+def strategies():
+    """All 15 strategies built from the rulebook YAML files."""
+    from app.strategies.registry import build_strategies
+
+    return build_strategies()

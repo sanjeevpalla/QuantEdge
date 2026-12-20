@@ -1,0 +1,23 @@
+strategy_id: S04
+name: Evening Star
+version: 0.2.0
+enabled: false
+status: READY
+source_pages: "52, 54-56"
+direction: SHORT
+required_levels: [PDH, CPR, DAILY_PIVOTS, WEEKLY_PIVOTS, SUPPLY_ZONES]
+cross_index: BLOCK_ON_OPPOSING_MAJOR_LEVEL
+allowed_sessions: [opening]
+params:
+  max_trigger_candle: 12
+  invalidate_on_close_above_candle1_high: true
+  retest_enabled: false
+  suppressed_by_s09: true
+provenance:
+  setup: SOURCE_EXPLICIT
+  trigger: SOURCE_EXPLICIT
+  params.max_trigger_candle: USER_APPROVED_PARAMETER
+  params.invalidate_on_close_above_candle1_high: USER_APPROVED_PARAMETER
+  params.retest_enabled: USER_APPROVED_PARAMETER
+  params.suppressed_by_s09: USER_APPROVED_PARAMETER
+approval: {approved_by: owner, approved_at: 2026-12-20}

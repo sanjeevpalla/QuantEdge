@@ -1,0 +1,22 @@
+strategy_id: S01
+name: OD - Open Drive
+version: 0.2.0
+enabled: false
+status: READY
+source_pages: "39-43"
+direction: BOTH
+required_levels: [PDH, PDL, DAILY_PIVOTS, WEEKLY_PIVOTS, MONTHLY_PIVOTS, CPR]
+cross_index: BLOCK_ON_OPPOSING_MAJOR_LEVEL
+allowed_sessions: [opening]
+params:
+  require_preferred_shape: false
+  handover_to_odr: true
+  stop_fallback_to_candle1: true
+provenance:
+  setup: SOURCE_EXPLICIT
+  room.min_reward_multiple: USER_APPROVED_PARAMETER
+  stop.policy: USER_APPROVED_PARAMETER
+  params.require_preferred_shape: USER_APPROVED_PARAMETER
+  params.handover_to_odr: USER_APPROVED_PARAMETER
+  params.stop_fallback_to_candle1: USER_APPROVED_PARAMETER
+approval: {approved_by: owner, approved_at: 2026-12-20}

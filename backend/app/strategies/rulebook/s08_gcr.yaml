@@ -1,0 +1,26 @@
+strategy_id: S08
+name: GCR - Green Candle Retracement
+version: 0.2.0
+enabled: false
+status: READY
+source_pages: "68-71"
+direction: LONG
+required_levels: [FIRST_CANDLE, PREVIOUS_DAY_FIRST_CANDLE, PDH, CPR, INTRADAY_SWING_HIGHS]
+cross_index: BLOCK_ON_OPPOSING_MAJOR_LEVEL
+allowed_sessions: [opening, midday]
+params:
+  max_break_below_low_pct: 0.10
+  require_cpr_confluence: false
+  min_pullback_pct: 0
+  base_pattern_enabled: false
+  use_previous_day_first_candle: true
+provenance:
+  setup: SOURCE_EXPLICIT
+  stop: SOURCE_EXAMPLE
+  allowed_sessions: USER_APPROVED_PARAMETER
+  params.max_break_below_low_pct: USER_APPROVED_PARAMETER
+  params.require_cpr_confluence: USER_APPROVED_PARAMETER
+  params.min_pullback_pct: USER_APPROVED_PARAMETER
+  params.base_pattern_enabled: USER_APPROVED_PARAMETER
+  params.use_previous_day_first_candle: USER_APPROVED_PARAMETER
+approval: {approved_by: owner, approved_at: 2026-12-20}

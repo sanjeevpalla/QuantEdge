@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api, ApiError, type FyersStatus, type SettingsOut } from "../lib/api";
+import { api, ApiError, type FyersStatus, type SettingsOut, type StrategyCatalogue } from "../lib/api";
 import { useApi } from "../lib/useApi";
 import { Status } from "../components/Status";
 
@@ -42,6 +42,7 @@ export function Settings() {
           <AlertsCard data={settings.data} onSaved={settings.setData} />
           <FixedCard />
           <ContextCard data={settings.data} onSaved={settings.setData} />
+          <StrategiesCard data={settings.data} onSaved={settings.setData} />
         </div>
       )}
       <FyersCard status={fyers.data} error={fyers.error} />
@@ -236,6 +237,54 @@ function ContextCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: Settin
       </div>
       {error && <p className="error">{error}</p>}
       <button disabled={diff.length === 0} onClick={() => void save()}>Save context parameters</button>
+    </section>
+  );
+}
+
+function StrategiesCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: SettingsOut) => void }) {
+  const catalogue = useApi<StrategyCatalogue>("/strategies");
+  const enabled = (data.config.strategies?.enabled as string[] | undefined) ?? [];
+  const [error, setError] = useState<string | null>(null);
+
+  async function toggle(id: string, name: string) {
+    const on = enabled.includes(id);
+    const next = on ? enabled.filter((x) => x !== id) : [...enabled, id];
+    if (!window.confirm(`${on ? "Disable" : "Enable"} ${id} ${name}? ${on ? "It stops emitting signals." : "It starts emitting paper signals from the next final candle."}`)) return;
+    try {
+      onSaved(await api<SettingsOut>("/settings/strategies", { method: "PUT", body: { values: { enabled: next }, confirm: true } }));
+      setError(null);
+      catalogue.reload();
+    } catch (e) { setError(errorText(e)); }
+  }
+
+  return (
+    <section className="card wide">
+      <h2>Strategies {catalogue.data && <span className="muted small">rulebook v{catalogue.data.rulebook_version}</span>}</h2>
+      <p className="muted small">
+        All strategies start disabled. Enabled strategies emit paper signals only; disabled ones can still be replayed as research.
+        Changes are versioned and audited.
+      </p>
+      {catalogue.error && <p className="error">{catalogue.error}</p>}
+      {catalogue.data && (
+        <table>
+          <thead><tr><th>On</th><th>ID</th><th>Strategy</th><th>Side</th><th>Rule</th><th>Status</th><th>Cross-index</th></tr></thead>
+          <tbody>
+            {catalogue.data.strategies.map((s) => (
+              <tr key={s.strategy_id}>
+                <td><input type="checkbox" aria-label={`Enable ${s.name}`} checked={enabled.includes(s.strategy_id)}
+                           onChange={() => void toggle(s.strategy_id, s.name)} /></td>
+                <td>{s.strategy_id}</td>
+                <td>{s.name} <span className="muted small">p. {s.source_pages}</span></td>
+                <td>{s.direction}</td>
+                <td>{s.version}</td>
+                <td><Status value={s.status === "READY" ? (s.emits_signals ? "enabled" : "disabled") : s.status.toLowerCase()} /></td>
+                <td className="small">{s.cross_index.replaceAll("_", " ").toLowerCase()}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {error && <p className="error">{error}</p>}
     </section>
   );
 }

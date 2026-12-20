@@ -91,3 +91,28 @@ def postclose_backfill() -> dict:
             if inst:
                 out["live_vs_history"][und] = compare_live_with_history(db, inst.id, today)
         return out
+
+
+@celery.task
+def evaluate_strategies() -> dict:
+    """Every 5 minutes in the session: re-run the enabled strategies over today's final candles and store new
+    signals (mode LIVE). Deterministic and idempotent: earlier candles give the same dedupe keys, so only signals
+    from the newest candle are inserted. Paper only: signals are not orders."""
+    from datetime import time
+
+    from app.settings.service import get_active
+    from app.strategies.service import replay_day
+
+    now = now_utc().astimezone(IST)
+    if not (time(9, 20) <= now.time() <= time(15, 35)):
+        return {"skipped": "outside session"}
+    today = now.date()
+    with session_scope() as db:
+        _, config = get_active(db)
+        if not config.strategies.enabled:
+            return {"skipped": "no strategies enabled"}
+        out: dict = {}
+        for und in config.market.underlyings:
+            signals, notes = replay_day(db, today, und, mode="LIVE")
+            out[und] = {"signals": len(signals), "notes": notes}
+        return out

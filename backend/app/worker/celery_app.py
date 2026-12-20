@@ -20,6 +20,9 @@ celery.conf.update(
                                   "schedule": crontab(hour=8, minute=30, day_of_week="mon-fri")},
         "premarket-prepare": {"task": "app.worker.tasks.premarket_prepare",
                               "schedule": crontab(hour=9, minute=0, day_of_week="mon-fri")},
+        # One minute after each 5m candle closes (the feed stores it once final).
+        "evaluate-strategies": {"task": "app.worker.tasks.evaluate_strategies",
+                                "schedule": crontab(minute="1-59/5", hour="9-15", day_of_week="mon-fri")},
         "postclose-backfill": {"task": "app.worker.tasks.postclose_backfill",
                                "schedule": crontab(hour=15, minute=45, day_of_week="mon-fri")},
     },

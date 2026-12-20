@@ -9,6 +9,7 @@ import { Health } from "./pages/Health";
 import { Settings } from "./pages/Settings";
 import { Audit } from "./pages/Audit";
 import { Chart } from "./pages/Chart";
+import { Signals } from "./pages/Signals";
 import "./styles.css";
 
 function App() {
@@ -20,6 +21,7 @@ function App() {
       <Route element={<Layout />}>
         <Route index element={<ControlCenter />} />
         <Route path="chart" element={<Chart />} />
+        <Route path="signals" element={<Signals />} />
         <Route path="health" element={<Health />} />
         <Route path="settings" element={<Settings />} />
         <Route path="audit" element={<Audit />} />

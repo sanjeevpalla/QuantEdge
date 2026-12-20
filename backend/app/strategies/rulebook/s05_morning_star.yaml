@@ -1,0 +1,21 @@
+strategy_id: S05
+name: Morning Star
+version: 0.2.0
+enabled: false
+status: READY
+source_pages: "57-59"
+direction: LONG
+required_levels: [PDL, CPR]
+cross_index: BLOCK_ON_OPPOSING_MAJOR_LEVEL
+allowed_sessions: [opening]
+params:
+  max_trigger_candle: 12
+  invalidate_on_close_below_candle1_low: true
+  retest_enabled: false
+provenance:
+  setup: SOURCE_EXPLICIT
+  trigger: USER_APPROVED_PARAMETER
+  params.max_trigger_candle: USER_APPROVED_PARAMETER
+  params.invalidate_on_close_below_candle1_low: USER_APPROVED_PARAMETER
+  params.retest_enabled: USER_APPROVED_PARAMETER
+approval: {approved_by: owner, approved_at: 2026-12-20}

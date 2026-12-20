@@ -1,0 +1,20 @@
+strategy_id: S09
+name: Gap Up Rejection
+version: 0.2.0
+enabled: false
+status: READY
+source_pages: "72-75"
+direction: SHORT
+required_levels: [PDH, DAILY_PIVOTS, WEEKLY_PIVOTS, SUPPLY_ZONES, DAILY_SWING_HIGHS]
+cross_index: BLOCK_ON_OPPOSING_MAJOR_LEVEL
+allowed_sessions: [opening]
+params:
+  resistance_max_distance_pct: 0.15
+  suppress_evening_star_same_day: true
+provenance:
+  setup: SOURCE_EXPLICIT
+  stop: SOURCE_EXAMPLE
+  gap_still_open: PLATFORM_RULE
+  params.resistance_max_distance_pct: USER_APPROVED_PARAMETER
+  params.suppress_evening_star_same_day: USER_APPROVED_PARAMETER
+approval: {approved_by: owner, approved_at: 2026-12-20}

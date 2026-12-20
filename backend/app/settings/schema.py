@@ -134,6 +134,24 @@ class ContextSection(_Strict):
         return self
 
 
+STRATEGY_IDS = tuple(f"S{i:02d}" for i in range(1, 16))
+
+
+class StrategiesSection(_Strict):
+    """Per-strategy feature flags (spec §19 Phase 3). A strategy emits production signals only when it is listed
+    here and its rulebook status is READY; everything else runs only in research replays."""
+
+    enabled: list[str] = Field(default_factory=list)
+
+    @field_validator("enabled")
+    @classmethod
+    def _known(cls, v: list[str]) -> list[str]:
+        unknown = sorted(set(v) - set(STRATEGY_IDS))
+        if unknown:
+            raise ValueError(f"unknown strategy ids: {unknown}")
+        return sorted(set(v))
+
+
 class AppConfig(_Strict):
     app: AppSection = Field(default_factory=AppSection)
     capital: CapitalSection = Field(default_factory=CapitalSection)
@@ -144,6 +162,7 @@ class AppConfig(_Strict):
     execution: ExecutionSection = Field(default_factory=ExecutionSection)
     data: DataSection = Field(default_factory=DataSection)
     context: ContextSection = Field(default_factory=ContextSection)
+    strategies: StrategiesSection = Field(default_factory=StrategiesSection)
 
     def risk_amounts_inr(self) -> dict[str, float]:
         cap = self.capital.initial_capital_inr
@@ -151,5 +170,5 @@ class AppConfig(_Strict):
                 "max_daily_loss_inr": round(cap * self.risk.max_daily_loss_pct / 100, 2)}
 
 
-EDITABLE_SECTIONS = {"capital", "risk", "market", "options", "alerts", "execution", "data", "context"}
-CONFIRM_REQUIRED = {"capital", "risk", "context"}  # spec §14.3: risk limits and strategy rules
+EDITABLE_SECTIONS = {"capital", "risk", "market", "options", "alerts", "execution", "data", "context", "strategies"}
+CONFIRM_REQUIRED = {"capital", "risk", "context", "strategies"}  # spec §14.3: risk limits and strategy rules

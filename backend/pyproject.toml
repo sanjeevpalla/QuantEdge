@@ -17,6 +17,7 @@ dependencies = [
     "fyers-apiv3>=3.1",
     "argon2-cffi>=23.1",
     "celery[redis]>=5.4",
+    "pyyaml>=6.0.5",
 ]
 
 [dependency-groups]

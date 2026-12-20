@@ -1,0 +1,24 @@
+strategy_id: S11
+name: M Pattern Reversal
+version: 0.2.0
+enabled: false
+status: READY
+source_pages: "83-86"
+direction: SHORT
+required_levels: [CURRENT_DAY_HIGH, CURRENT_DAY_LOW, INTRADAY_SWING_LOWS]
+cross_index: BLOCK_ON_OPPOSING_MAJOR_LEVEL
+params:
+  min_leg1_pct: 0.40
+  min_retrace_ratio: 0.75
+  max_overshoot_pct: 0.10
+  min_candles_between_tests: 6
+  entry_mode: CANDLE_CLOSE
+provenance:
+  setup: SOURCE_EXPLICIT
+  stop: SOURCE_EXPLICIT
+  params.min_leg1_pct: USER_APPROVED_PARAMETER
+  params.min_retrace_ratio: USER_APPROVED_PARAMETER
+  params.max_overshoot_pct: USER_APPROVED_PARAMETER
+  params.min_candles_between_tests: USER_APPROVED_PARAMETER
+  params.entry_mode: USER_APPROVED_PARAMETER
+approval: {approved_by: owner, approved_at: 2026-12-20}

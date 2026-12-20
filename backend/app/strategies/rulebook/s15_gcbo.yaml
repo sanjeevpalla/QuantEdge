@@ -1,0 +1,23 @@
+strategy_id: S15
+name: GCBO - Green Candle Breakout
+version: 0.2.0
+enabled: false
+status: READY
+source_pages: "95-98"
+direction: SHORT
+required_levels: [FIRST_CANDLE, PREVIOUS_DAY_FIRST_CANDLE, DAILY_PIVOTS, WEEKLY_PIVOTS, CPR]
+cross_index: BLOCK_ON_OPPOSING_MAJOR_LEVEL
+params:
+  cpr_block_enabled: true
+  cpr_block_distance_pct: 0.10
+  require_strong_breakout: false
+  break_beyond_pct: 0.10    # a close more than GCR's allowed overshoot below the low (rulebook S15 relation to S08)
+  use_previous_day_first_candle: true
+provenance:
+  setup: SOURCE_EXPLICIT
+  params.cpr_block_enabled: USER_APPROVED_PARAMETER
+  params.cpr_block_distance_pct: USER_APPROVED_PARAMETER
+  params.require_strong_breakout: USER_APPROVED_PARAMETER
+  params.break_beyond_pct: USER_APPROVED_PARAMETER
+  params.use_previous_day_first_candle: USER_APPROVED_PARAMETER
+approval: {approved_by: owner, approved_at: 2026-12-20}

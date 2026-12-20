@@ -112,6 +112,37 @@ def cmd_context(args: argparse.Namespace) -> None:
                               "cpr": ctx.get("cpr"), "virgin_cprs": len(ctx.get("virgin_cprs", []))}))
 
 
+def cmd_signals(args: argparse.Namespace) -> None:
+    """Replay stored days through the strategy engine (spec §19 Phase 3) and store the signals."""
+    from datetime import timedelta
+
+    from app.db.session import session_scope
+    from app.strategies.service import replay_day
+
+    end = date.fromisoformat(args.date) if args.date else now_utc().astimezone(IST).date()
+    days = [end - timedelta(days=i) for i in range(args.days - 1, -1, -1)]
+    totals: dict[str, int] = {}
+    with session_scope() as db:
+        for d in days:
+            if d.weekday() >= 5:
+                continue
+            for und in args.underlying:
+                signals, notes = replay_day(db, d, und, research=args.research, store=not args.no_store)
+                for s in signals:
+                    key = f"{'+'.join(s.strategy_ids)} {s.status}"
+                    totals[key] = totals.get(key, 0) + 1
+                    e = s.evaluation
+                    print(json.dumps({"date": d.isoformat(), "underlying": und, "strategies": s.strategy_ids,
+                                      "status": s.status, "research": s.research, "candle": e.candle_number,
+                                      "direction": e.direction.value if e.direction else None,
+                                      "entry": str(e.entry), "stop": str(e.stop),
+                                      "target": str(e.targets[0].price) if e.targets else None,
+                                      "reasons": list(s.reason_codes), "flags": list(s.flags)}))
+                if notes and args.verbose:
+                    print(json.dumps({"date": d.isoformat(), "underlying": und, "notes": notes}))
+    print(json.dumps({"summary": dict(sorted(totals.items()))}))
+
+
 def main(argv: list[str] | None = None) -> None:
     configure_logging(get_settings().log_level)
     p = argparse.ArgumentParser(prog="app.cli")
@@ -135,6 +166,14 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument("--date", help="YYYY-MM-DD (default: today IST)")
     c.add_argument("--underlying", nargs="+", default=["NIFTY", "BANKNIFTY"])
     c.set_defaults(func=cmd_context)
+    g = sub.add_parser("signals", help="replay stored days through the strategy engine and store signals")
+    g.add_argument("--date", help="last day to replay (YYYY-MM-DD, default today IST)")
+    g.add_argument("--days", type=int, default=1, help="number of calendar days ending at --date")
+    g.add_argument("--underlying", nargs="+", default=["NIFTY", "BANKNIFTY"], choices=["NIFTY", "BANKNIFTY"])
+    g.add_argument("--research", action="store_true", help="also run strategies that are not enabled (flagged)")
+    g.add_argument("--no-store", action="store_true", help="print only; do not store signals")
+    g.add_argument("--verbose", action="store_true", help="print data-quality notes per day")
+    g.set_defaults(func=cmd_signals)
     f = sub.add_parser("feasibility", help="Phase 0 history feasibility check")
     f.add_argument("--spot-days", type=int, default=30)
     f.add_argument("--expiry", action="append",

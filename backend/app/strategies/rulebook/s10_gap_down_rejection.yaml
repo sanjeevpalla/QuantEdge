@@ -1,0 +1,23 @@
+strategy_id: S10
+name: Gap Down Rejection
+version: 0.2.0
+enabled: false
+status: READY
+source_pages: "75-78"
+direction: LONG
+required_levels: [GAP_BORDERS, PREVIOUS_DAY_CPR, VIRGIN_CPRS, CPR]
+cross_index: BLOCK_ON_OPPOSING_MAJOR_LEVEL
+params:
+  require_big_breakout: true
+  breakout_min_body_pct: 60
+  require_base: false
+  base_min_candles: 3
+provenance:
+  setup: SOURCE_EXPLICIT
+  trade: USER_APPROVED_PARAMETER
+  stop: SOURCE_EXAMPLE
+  params.require_big_breakout: USER_APPROVED_PARAMETER
+  params.breakout_min_body_pct: USER_APPROVED_PARAMETER
+  params.require_base: USER_APPROVED_PARAMETER
+  params.base_min_candles: USER_APPROVED_PARAMETER
+approval: {approved_by: owner, approved_at: 2026-12-20}

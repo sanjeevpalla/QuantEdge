@@ -1,0 +1,19 @@
+strategy_id: S14
+name: RCBO - Red Candle Breakout
+version: 0.2.0
+enabled: false
+status: READY
+source_pages: "91-94, 99"
+direction: LONG
+required_levels: [FIRST_CANDLE, PREVIOUS_DAY_FIRST_CANDLE, CPR, PDH]
+cross_index: BLOCK_ON_OPPOSING_MAJOR_LEVEL
+params:
+  cpr_block_distance_pct: 0.10
+  require_strong_breakout: false
+  use_previous_day_first_candle: true
+provenance:
+  setup: SOURCE_EXPLICIT
+  params.cpr_block_distance_pct: USER_APPROVED_PARAMETER
+  params.require_strong_breakout: USER_APPROVED_PARAMETER
+  params.use_previous_day_first_candle: USER_APPROVED_PARAMETER
+approval: {approved_by: owner, approved_at: 2026-12-20}

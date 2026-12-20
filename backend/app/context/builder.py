@@ -15,7 +15,7 @@ from app.context.levels import classify_width, cpr, pivots
 from app.context.swings import fractal_swings
 from app.context.virgin import find_virgin_cprs
 
-CONTEXT_VERSION = "1.0.0"
+CONTEXT_VERSION = "1.1.0"  # 1.1.0: first_candle_range_median, previous_day_cpr
 VIRGIN_SCAN_SESSIONS = 15  # the book does not consider virgin CPRs at 15+ days
 
 
@@ -34,6 +34,7 @@ class ContextParams:
     swing_intraday_bars: int = 3
     near_level_tolerance_pct: Decimal = Decimal("0.10")
     daily_swings_reported: int = 6
+    first_candle_median_sessions: int = 20
 
 
 def _s(x: Decimal | None) -> str | None:
@@ -42,6 +43,11 @@ def _s(x: Decimal | None) -> str | None:
 
 def _daily(d: date, bars: list[Bar]) -> DailyBar:
     return DailyBar(d, bars[0].open, max(b.high for b in bars), min(b.low for b in bars), bars[-1].close)
+
+
+def _median(xs: list[Decimal]) -> Decimal:
+    n = len(xs)
+    return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
 
 
 def _bar(b: Bar) -> dict:
@@ -64,6 +70,11 @@ def build_context(underlying: str, as_of: date, bars: list[Bar], params: Context
                            "low": str(prev.low), "close": str(prev.close)}
     prev_first = sessions[-1][1][0]
     ctx["previous_day_first_candle"] = _bar(prev_first)
+    ranges = sorted(bs[0].high - bs[0].low for _, bs in sessions[-params.first_candle_median_sessions:])
+    ctx["first_candle_range_median"] = str(_median(ranges))
+    ctx["first_candle_median_sessions"] = len(ranges)
+    if len(daily) >= 2:
+        ctx["previous_day_cpr"] = cpr(daily[-2]).as_dict()
 
     day_cpr = cpr(prev)
     widths = [cpr(daily[j - 1]).width_pct for j in range(1, len(daily))]

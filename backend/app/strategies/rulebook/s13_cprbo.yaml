@@ -1,0 +1,25 @@
+strategy_id: S13
+name: CPRBO - CPR Breakout
+version: 0.2.0
+enabled: false
+status: READY
+source_pages: "79-82"
+direction: BOTH
+required_levels: [CPR, CPR_WIDTH_CLASS, DAILY_PIVOTS, WEEKLY_PIVOTS, MONTHLY_PIVOTS, VIRGIN_CPRS]
+cross_index: BLOCK_ON_OPPOSING_MAJOR_LEVEL
+params:
+  allowed_width_classes: [AVERAGE, WIDE]
+  block_very_wide: true
+  first_approach_only: true
+  min_consolidation_candles: 0
+  consolidation_flag_candles: 3
+  breakout_min_close_beyond_pct: 0.02
+provenance:
+  setup: SOURCE_EXPLICIT
+  params.allowed_width_classes: USER_APPROVED_PARAMETER
+  params.block_very_wide: USER_APPROVED_PARAMETER
+  params.first_approach_only: USER_APPROVED_PARAMETER
+  params.min_consolidation_candles: USER_APPROVED_PARAMETER
+  params.consolidation_flag_candles: USER_APPROVED_PARAMETER
+  params.breakout_min_close_beyond_pct: USER_APPROVED_PARAMETER
+approval: {approved_by: owner, approved_at: 2026-12-20}

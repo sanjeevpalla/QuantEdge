@@ -1,0 +1,20 @@
+strategy_id: S06
+name: Virgin CPR Reversal
+version: 0.2.0
+enabled: false
+status: READY
+source_pages: "18-19, 60-63"
+direction: BOTH
+required_levels: [VIRGIN_CPRS, CPR, DAILY_PIVOTS]
+cross_index: BLOCK_ON_OPPOSING_MAJOR_LEVEL
+allowed_sessions: [opening, midday]
+params:
+  track_all_eligible_zones: true
+  confirmation_tolerance_pct: 0.10
+provenance:
+  setup: SOURCE_EXPLICIT
+  direction: USER_APPROVED_PARAMETER
+  allowed_sessions: USER_APPROVED_PARAMETER
+  params.track_all_eligible_zones: USER_APPROVED_PARAMETER
+  params.confirmation_tolerance_pct: USER_APPROVED_PARAMETER
+approval: {approved_by: owner, approved_at: 2026-12-20}

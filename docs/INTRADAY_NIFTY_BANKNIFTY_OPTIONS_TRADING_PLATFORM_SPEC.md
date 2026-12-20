@@ -1,7 +1,7 @@
 # NIFTY & BANKNIFTY Intraday Options Trading Platform
 ## Product, Architecture and Implementation Specification
 
-**Document version:** 1.3  
+**Document version:** 1.4  
 **Status:** Implementation baseline for Claude  
 **V1 deployment target:** Local Windows development machine using Docker Desktop  
 **Primary broker/API:** FYERS API v3  
@@ -12,6 +12,7 @@
 
 | Version | Change |
 |---|---|
+| 1.4 | Strategy engine (Phase 3, §9): statuses `REJECTED` (a trigger that failed a shared check) and `SUPPRESSED` (engine conflict rule) added; signals are stored in `strategy_signals` with reason codes; merged same-direction setups share one dedupe key (§9.1); cross-index mode `CUSTOM` for strategies with their own rule (§9.2); strategy parameters live in versioned YAML rulebook files and feature flags in Settings (§9.3); the trading session stays 09:15–15:30 IST and post-15:30 index bars are reference-only (§9.4). |
 | 1.3 | Historical data storage (§16.1): `data_coverage` records what was downloaded per provider, contract and trading day so backfills never re-request data already held; `data_reconciliations` records which provider is canonical for each contract-day and how sources were compared; candles keep one row per provider; TimescaleDB chunking, compression and retention policies; raw provider responses archived under `./data/raw`. Config block `data:` (§21) and tests (§18) added. |
 | 1.2 | Long-option risk is now stop-based: the ₹500 per-trade cap is the loss at the stop, not the premium paid. The premium outlay is checked against capital as a separate limit. Added slippage/gap buffer (user-approved default: 20% of the stop distance), stop-overrun tracking and reporting (§3.1, §11.1, §11.2, §12.2, §13, §18). Credit-spread risk stays width-based (user decision, §22 item 9); spreads may not use a stop-based model. Removed the VPS reference from §22 (V1 is local-only). Added §7.3.1: survey of expired-option data providers and the V1 provider decision (FYERS Prime primary, ICICI Breeze secondary, Dhan rolling fallback) with a `HistoricalOptionsDataAdapter` interface. |
 | 1.1 | Implementation baseline. |
@@ -474,7 +475,11 @@ class Strategy(Protocol):
     ) -> StrategyEvaluation: ...
 ```
 
-`StrategyEvaluation` must include `status` (`NO_SETUP`, `CANDIDATE`, `CONFIRMED`, `NOT_READY`), direction, trigger level, spot entry reference, invalidation level, target candidates, explanation, source/config provenance, candle timestamp and reason codes.
+`StrategyEvaluation` must include `status` (`NO_SETUP`, `CANDIDATE`, `CONFIRMED`, `REJECTED`, `NOT_READY`), direction, trigger level, spot entry reference, invalidation level, target candidates, explanation, source/config provenance, candle timestamp and reason codes.
+
+`REJECTED` means the setup triggered but failed a shared check (session window, stop too wide, insufficient room, cross-index block, missing data); its reason codes say which. The engine adds a sixth status, `SUPPRESSED`, for a trigger removed by a conflict rule (rulebook §3): opposite-direction confirmed signals on the same candle (`CONFLICTING_SIGNALS`), or an Evening Star after a confirmed Gap Up Rejection (`DUPLICATE_SETUP`). Rejected and suppressed signals are stored with their reasons; only `CONFIRMED` signals may go on to options selection and risk checks.
+
+Implementation: `scan(candles, context)` returns one evaluation per final candle, and each evaluation uses only candles up to its own (no look-ahead; a test enforces this). A gap in the session's candles stops evaluation at the gap (`DATA_INCOMPLETE`); missing other-index data rejects with `CROSS_INDEX_DATA_MISSING`. Nothing is filled in.
 
 ### 9.1 Signal deduplication
 
@@ -482,11 +487,23 @@ Use a deterministic dedupe key:
 
 `trading_date + underlying + strategy_id + direction + trigger_candle_timestamp + rule_version`.
 
+Concrete form: `2026-12-15|NIFTY|S01@0.2.0|LONG|2026-12-15T03:45:00+00:00`. Confirmed same-direction setups on the same candle merge into one signal whose key lists every strategy (`S01@0.2.0+S03@0.2.0`); the merged signal uses the widest of their stops. Research signals are never merged. `strategy_signals.dedupe_key` is unique, so a replay never stores a signal twice.
+
 A strategy cannot emit multiple alerts for the same dedupe key. Re-entry after a closed trade must be an explicit new setup with a new trigger event and must still obey the two-trade daily cap.
 
 ### 9.2 Cross-index filter
 
-Use both indices as context, consistent with the book's recommendation. Do not require both indices to emit identical signals in every case unless the individual strategy says so. Make cross-index conditions explicit per strategy: `CONFIRM`, `NEUTRAL_ALLOWED`, or `BLOCK_ON_OPPOSING_MAJOR_LEVEL`. Record the reason whenever a candidate is blocked.
+Use both indices as context, consistent with the book's recommendation. Do not require both indices to emit identical signals in every case unless the individual strategy says so. Make cross-index conditions explicit per strategy: `CONFIRM`, `NEUTRAL_ALLOWED`, or `BLOCK_ON_OPPOSING_MAJOR_LEVEL`, or `CUSTOM` when the rulebook gives a strategy its own rule (S03 PPT: the other index must be beyond its CPR in the trade direction). Record the reason whenever a candidate is blocked.
+
+### 9.3 Rulebook files and feature flags
+
+Each strategy's approved parameters live in `backend/app/strategies/rulebook/<id>_<name>.yaml`, with the shared parameters in `shared.yaml`. These files mirror `docs/STRATEGY_RULEBOOK.md` and are validated strictly on load: unknown keys are refused, and a `READY` strategy cannot have a `NOT_FORMALIZED` provenance entry. Changing a parameter means bumping the strategy's `version`, which is part of every dedupe key. Context-level parameters (near-level tolerance, gap sizes, swing bars) come from the `context` Settings section, so the strategies and the context builder cannot disagree.
+
+Feature flags are the `strategies.enabled` list in Settings: changes need confirmation, are versioned and are audited. Every strategy starts disabled. A disabled strategy can still be replayed in research mode (`signals --research`); its signals are flagged `research` and never reach risk or execution. During the session the scheduler re-runs the enabled strategies one minute after each 5-minute candle closes and stores new signals with mode `LIVE`; replays store mode `REPLAY`.
+
+### 9.4 Trading session
+
+Strategies evaluate only candles inside 09:15–15:30 IST. Since December 2026, index feeds print flat, zero-volume bars after 15:30 and options trade until 15:45 on non-expiry days. Those late bars are reference-only: they are excluded from coverage counts and from strategy evaluation, and no entry rule uses them (the last entry time is 15:00).
 
 ## 10. Options selection and payoff engine
 

@@ -1,0 +1,24 @@
+strategy_id: S02
+name: ODR - Open Drive Rejection
+version: 0.2.0
+enabled: false
+status: READY
+source_pages: "44-48"
+direction: SHORT
+required_levels: [PDH, DAILY_PIVOTS, WEEKLY_PIVOTS, SUPPLY_ZONES, DAILY_SWING_HIGHS, CPR]
+cross_index: BLOCK_ON_OPPOSING_MAJOR_LEVEL
+params:
+  resistance_max_distance_pct: 0.15
+  max_trigger_candle: 18
+  cancel_on_close_above_resistance: true
+  gap_down_mirror: false
+  retest_enabled: false
+provenance:
+  setup: SOURCE_EXPLICIT
+  trigger: SOURCE_EXPLICIT
+  params.resistance_max_distance_pct: USER_APPROVED_PARAMETER
+  params.max_trigger_candle: USER_APPROVED_PARAMETER
+  params.cancel_on_close_above_resistance: USER_APPROVED_PARAMETER
+  params.gap_down_mirror: USER_APPROVED_PARAMETER
+  params.retest_enabled: USER_APPROVED_PARAMETER
+approval: {approved_by: owner, approved_at: 2026-12-20}

@@ -1,0 +1,22 @@
+strategy_id: S03
+name: PPT - Pivot Pressure Trade
+version: 0.2.0
+enabled: false
+status: READY
+source_pages: "49-51, 53"
+direction: BOTH
+required_levels: [CPR, PDH, PDL, WEEKLY_PIVOTS, MONTHLY_PIVOTS]
+cross_index: CUSTOM   # other index shows PPT or trades beyond its own CPR the same way, and no opposing level
+allowed_sessions: [opening]
+params:
+  engulf_mode: B
+  min_close_beyond_pct: 0.02
+  ignore_htf_pivot_within_pct_of_cpr: 0.15
+provenance:
+  setup: SOURCE_EXPLICIT
+  cross_index: SOURCE_EXPLICIT
+  params.engulf_mode: USER_APPROVED_PARAMETER
+  params.min_close_beyond_pct: USER_APPROVED_PARAMETER
+  params.ignore_htf_pivot_within_pct_of_cpr: USER_APPROVED_PARAMETER
+  target.overlap_s01: USER_APPROVED_PARAMETER
+approval: {approved_by: owner, approved_at: 2026-12-20}

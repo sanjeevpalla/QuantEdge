@@ -225,3 +225,34 @@ class MarketContext(Base):
     context: Mapped[dict] = mapped_column(JSONB)
     data_quality: Mapped[list[str]] = mapped_column(JSONB, default=list)
     computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class StrategySignal(Base):
+    """A strategy trigger (spec §9, §9.1): CONFIRMED, REJECTED (a check failed) or SUPPRESSED (engine rule).
+    One row per dedupe key; re-running a day never duplicates a signal."""
+
+    __tablename__ = "strategy_signals"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    dedupe_key: Mapped[str] = mapped_column(String(300), unique=True)
+    trading_date: Mapped[date] = mapped_column(Date, index=True)
+    underlying: Mapped[str] = mapped_column(String(20))
+    strategy_id: Mapped[str] = mapped_column(String(10))  # primary strategy
+    strategy_ids: Mapped[list[str]] = mapped_column(JSONB)
+    rule_versions: Mapped[dict] = mapped_column(JSONB)
+    status: Mapped[str] = mapped_column(String(16))
+    direction: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    candle_ts: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    candle_number: Mapped[int] = mapped_column(Integer)
+    entry: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    stop: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    targets: Mapped[list] = mapped_column(JSONB, default=list)
+    reason_codes: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    flags: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    explanation: Mapped[str] = mapped_column(Text, default="")
+    payload: Mapped[dict] = mapped_column(JSONB)  # full evaluation(s), for audit and replay comparison
+    mode: Mapped[str] = mapped_column(String(10))  # REPLAY | LIVE
+    research: Mapped[bool] = mapped_column(default=False)
+    context_version: Mapped[str] = mapped_column(String(20))
+    settings_version: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
