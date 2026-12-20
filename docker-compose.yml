@@ -43,7 +43,7 @@ services:
   backend-api:
     <<: *backend
     ports:
-      - "127.0.0.1:8000:8000"   # loopback only (spec §20.1)
+      - "127.0.0.1:${API_PORT:-8000}:8000"   # loopback only (spec §20.1)
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health/live')"]
       interval: 15s

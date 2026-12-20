@@ -24,14 +24,14 @@ docker compose run --rm backend-api python -m app.cli create-owner --username <y
 
 Dashboard: http://localhost:8080 (or the `DASHBOARD_PORT` set in `.env`). All ports bind to 127.0.0.1; PostgreSQL and Redis are not published to the host.
 
-If port 8080 is taken, set `DASHBOARD_PORT`, `DASHBOARD_URL` and `FYERS_REDIRECT_URI` in `.env` to the same new port.
+If port 8080 is taken, set `DASHBOARD_PORT`, `DASHBOARD_URL` and `FYERS_REDIRECT_URI` in `.env` to the same new port. If port 8000 is taken, set `API_PORT`.
 
 ## Services
 
 | Service | Role |
 |---|---|
 | `frontend` | React dashboard served by nginx; proxies `/api` to the backend |
-| `backend-api` | FastAPI on 127.0.0.1:8000 |
+| `backend-api` | FastAPI on 127.0.0.1:8000 (or `API_PORT`) |
 | `worker` | Celery worker (symbol-master refresh, later backfills and backtests) |
 | `scheduler` | Celery beat, weekdays IST: symbol master 08:30, backfill + context 09:00, history vs live check 15:45; heartbeat every minute. Run exactly one. |
 | `marketfeed` | FYERS Data WebSocket, 09:00–15:40 IST on weekdays: index ticks to 5m candles, stale-feed and missing-candle alerts |
