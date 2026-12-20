@@ -1,5 +1,5 @@
 # Shared parameters, rulebook §2 (approved by the owner 2026-12-20). Percentages are % of price.
-version: 0.16.0
+version: 0.18.0
 session:
   opening: {start: "09:15", end: "10:30"}
   midday: {start: "10:30", end: "13:30"}
@@ -22,10 +22,16 @@ stop:
   policy: STRUCTURAL_FIRST
   buffer_pct: 0.03
   max_distance_pct: 0.60
+# Owner decision 2026-12-20 (rulebook 0.18.0): risk to reward is always 1:2, no level-room rejection; the 2R
+# target is a reference only and the stop trails behind pivots until it is hit or the day squares off.
 target:
-  policy: NEAREST_OF
+  policy: FIXED_R
   r_multiple: 2
-  min_rr: 1.5
-  trailing_enabled: false
+  min_rr: 1.5                     # unused under FIXED_R
+  trailing_enabled: true
+  fixed_exit: false
+  trailing:
+    levels: [pp, r1, r2, r3, s1, s2, s3, cpr_top, cpr_bottom]
+    trigger: CANDLE_CLOSE_BEYOND
 use_previous_day_first_candle: true
-approval: {approved_by: owner, approved_at: 2026-12-20, rulebook: 0.16.0}
+approval: {approved_by: owner, approved_at: 2026-12-20, rulebook: 0.18.0}

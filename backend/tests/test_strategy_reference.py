@@ -204,7 +204,7 @@ def gcbo_day(at: int, brk=BREAKDOWN, c1=GREEN_C1, path=20030):
 def test_gcbo_breakdown_signal(strategies):
     ev = only_trigger(run(strategies, "S15", gcbo_day(k_at(14, 30)), ctx(other=SHORT_OTHER)))
     assert ev.status == Status.CONFIRMED and ev.direction == Direction.SHORT
-    assert ev.stop_basis == "BREAKDOWN_CANDLE_HIGH" and ev.targets[0].name == "cpr_top"
+    assert ev.stop_basis == "BREAKDOWN_CANDLE_HIGH" and ev.targets[0].name == "2R"  # FIXED_R
 
 
 def test_gcbo_pin_reference_and_cpr_block(strategies):

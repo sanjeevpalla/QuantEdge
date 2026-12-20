@@ -83,7 +83,7 @@ function NewRun({ onCreated }: { onCreated: (id: string) => void }) {
         ))}
       </p>
       {mode === SPOT && <p className="muted small">Spot signal study — not an options P&amp;L backtest. Results are in index points.</p>}
-      {mode === "OPTIONS" && <p className="muted small">Risk limits are scaled from Settings percentages of the capital given. The first run over a new period downloads expired-contract candles from FYERS and can take a few minutes.</p>}
+      {mode === "OPTIONS" && <p className="muted small">Every trade is one lot, which must fit in the capital given; at most the Settings trades per day. The first run over a new period downloads expired-contract candles from FYERS and can take a few minutes.</p>}
       {error && <p className="error">{error}</p>}
       <button disabled={busy || !start || unds.length === 0}>{busy ? "Queuing…" : "Run backtest"}</button>
     </form>
@@ -177,6 +177,14 @@ function RunDetail({ id }: { id: string }) {
 
   return (
     <>
+      {data.data?.partial && (
+        <p className="warning">
+          <strong>Partial data.</strong> {data.start_date} → {data.end_date} was requested, but index candles are stored
+          only {data.data.data_from ? `for ${data.data.data_from} → ${data.data.data_to}` : "for none of it"} ({data.data.days_with_data} of {data.data.weekdays_requested} weekdays;
+          the rest are listed under Data coverage, exchange holidays included). Results cover those days only. Backfill index
+          history for the earlier period first.
+        </p>
+      )}
       {data.mode === SPOT && <p className="notice"><strong>Spot signal study — not an options P&amp;L backtest.</strong></p>}
       <div className="grid">
         <div className="card"><dl>
@@ -286,11 +294,12 @@ export function Backtests() {
               <tr key={b.id} className="clickable" onClick={() => setOpen(open === b.id ? null : b.id)}
                 style={open === b.id ? { background: "#eef4ff" } : undefined}>
                 <td className="small">{b.created_at ? new Date(b.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : ""}</td>
-                <td>{b.start_date} → {b.end_date}</td>
+                <td>{b.start_date} → {b.end_date}
+                  {b.data?.partial && <div className="small warn-text">data only {b.data.data_from ? `${b.data.data_from} → ${b.data.data_to}` : "none"}</div>}</td>
                 <td>{b.underlyings?.join(", ")}</td>
                 <td className="small">{b.mode === SPOT ? "spot study" : "options"}</td>
                 <td>{b.mode === SPOT ? "—" : b.capital_inr ? money(b.capital_inr, "INR") : "Settings"}</td>
-                <td><Status value={b.status.toLowerCase()} /></td>
+                <td><Status value={b.status.toLowerCase()} />{b.data?.partial && <> <Status value="partial" /></>}</td>
                 <td>{b.trades ?? "—"}</td>
                 <td>{b.net_pnl === null ? "—" : money(b.net_pnl, b.mode === SPOT ? "pts" : "INR")}</td>
               </tr>

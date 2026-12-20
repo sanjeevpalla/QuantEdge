@@ -7,8 +7,12 @@ of the bar after the signal candle, so the signal never sees its own fill bar.
 Fill model (no historical bid/ask): the bar open is taken as the mid; a buy fills at mid x (1 + spread/2)
 plus slippage ticks, a sell at mid x (1 - spread/2) less slippage ticks, rounded to the tick against us.
 Exit triggers use the option premium (`OPTION_PREMIUM`): stop if the bar opens at or below the stop (gap: fill
-at the open, a stop overrun) or trades through it; target if the bar trades through it; both in one bar ->
-stop first. Credit spreads have no stop (width-based risk, spec §22 item 9) and are closed at square-off.
+at the open, a stop overrun) or trades through it; target (only when `use_target_exit`) if the bar trades
+through it; both in one bar -> stop first. Credit spreads have no stop (width-based risk, spec §22 item 9) and
+are closed at square-off.
+
+Trailing (rulebook §2.9.1): after each bar, a long option's spot stop steps behind any pivot the spot bar closed
+beyond; the option stop is repriced from it and applies from the next bar on (no look-ahead).
 """
 
 from dataclasses import dataclass, field, replace
@@ -21,6 +25,7 @@ from app.options.chain import ChainSnapshot, ContractInfo, OptionQuote
 from app.options.charges import order_charges
 from app.options.setups import OptionSetup, SetupParams, build_credit_spread, build_long_option
 from app.risk.engine import DayRisk, Health, RiskDecision, RiskLimits, evaluate, record_close, record_open
+from app.risk.trailing import option_stop, trail_stop
 
 FIVE = timedelta(minutes=5)
 TRIGGER_MODEL = "OPTION_PREMIUM"
@@ -51,6 +56,8 @@ class SimParams:
     square_off: time = time(15, 20)
     min_bar_volume: int = 1
     min_days_to_expiry: int = 0
+    use_target_exit: bool = True  # False under rulebook 0.18: the 2R target is a reference only
+    trailing: bool = False  # rulebook §2.9.1 pivot trailing stop
 
 
 @dataclass(frozen=True)
@@ -80,6 +87,7 @@ class DayMarket:
     bars: dict[str, list[OptBar]]  # contract_key -> today's option bars
     # (underlying, entry_ts) -> contract keys listed around the money at that time, and the expiry used
     windows: dict[tuple[str, datetime], tuple[date | None, list[str], list[str]]] = field(default_factory=dict)
+    trail_levels: dict[str, list[Decimal]] = field(default_factory=dict)  # underlying -> pivot levels for the day
 
     def bar_at(self, key: str, ts: datetime) -> OptBar | None:
         for b in self.bars.get(key, []):
@@ -123,6 +131,9 @@ class Position:
     exit_reason: str | None = None
     last_close: dict[str, Decimal] = field(default_factory=dict)
     flags: list[str] = field(default_factory=list)
+    spot_stop: Decimal | None = None
+    stop_premium: Decimal | None = None
+    trail: list[dict] = field(default_factory=list)
 
     @property
     def open(self) -> bool:
@@ -215,6 +226,7 @@ def simulate_day(
                     risk, res = _close(pos, risk, day, p)
                     results.append(res)
         risk = replace(risk, unrealized_pnl=sum((_mtm(x, p) for x in positions if x.open), Decimal(0)))
+        trail_positions = [x for x in positions if x.open]
         # 2. signals whose candle closed at t enter at this bar's open
         for sig in [s for s in pending if s.entry_ts == t]:
             if t >= sq:
@@ -230,6 +242,13 @@ def simulate_day(
             if not pos.open:
                 risk, res = _close(pos, risk, day, p)
                 results.append(res)
+            else:
+                trail_positions.append(pos)
+        # 3. after the bar: trail stops on the spot close (used from the next bar)
+        if p.trailing:
+            for pos in trail_positions:
+                if pos.open:
+                    _trail(pos, market, t, p)
     for pos in positions:  # no bar left: close at the last price seen
         if pos.open:
             ts = max(b.ts for k in pos.last_close for b in market.bars.get(k, [])) if pos.last_close else sq
@@ -286,7 +305,7 @@ def _try_open(
             ]
             if st.mode == "BUY_OPTIONS":
                 st.entry_premium = fills[0].price  # the simulated fill, consistent with the fill model
-            pos = Position(sig, st, dec, dec.quantity, fills)
+            pos = Position(sig, st, dec, dec.quantity, fills, spot_stop=sig.stop, stop_premium=st.stop_premium)
             pos.flags.append(f"TRIED:{len(tried)}")
             pos.last_close = {f.contract_key: f.mid for f in fills}
             return pos, None
@@ -328,7 +347,8 @@ def _manage(pos: Position, m: DayMarket, t: datetime, sq: datetime, p: SimParams
     b = bars[f.contract_key]
     if b is None:
         return
-    stop, target = pos.setup.stop_premium, pos.setup.target_premium
+    stop = pos.stop_premium
+    target = pos.setup.target_premium if p.use_target_exit else None
     tick = m.contracts[f.contract_key].tick_size
     if b.ts > f.ts and b.open <= stop:
         level, reason = b.open, "STOP"  # gapped through the stop: filled at the open
@@ -340,6 +360,27 @@ def _manage(pos: Position, m: DayMarket, t: datetime, sq: datetime, p: SimParams
         return
     pos.exits = [Fill(f.contract_key, "SELL", _sell(level, p, tick), level, t)]
     pos.exit_reason = reason
+
+
+def _trail(pos: Position, m: DayMarket, t: datetime, p: SimParams) -> None:
+    if pos.setup.mode != "BUY_OPTIONS" or pos.spot_stop is None:
+        return
+    bar = m.spot_at(pos.signal.underlying, t)
+    levels = m.trail_levels.get(pos.signal.underlying)
+    iv = pos.setup.pricing.get("iv")
+    if bar is None or not levels or iv is None:
+        return
+    new = trail_stop(pos.signal.direction, pos.signal.entry, pos.spot_stop, bar.close, levels)
+    if new == pos.spot_stop:
+        return
+    leg = pos.setup.legs[0].quote.contract
+    mid = pos.last_close.get(leg.contract_key, pos.entries[0].mid)
+    prem = option_stop(leg.strike, leg.option_type == "CE", leg.expiry, iv, pos.setup.pricing.get("rate", 0.065),
+                       new, t + FIVE, mid * p.spread_pct / 200, leg.tick_size)
+    pos.spot_stop = new
+    if pos.stop_premium is None or prem > pos.stop_premium:
+        pos.stop_premium = prem
+    pos.trail.append({"ts": (t + FIVE).isoformat(), "spot_stop": str(new), "stop_premium": str(pos.stop_premium)})
 
 
 def _mtm(pos: Position, p: SimParams) -> Decimal:
@@ -407,6 +448,8 @@ def _close(pos: Position, risk: DayRisk, day: date, p: SimParams) -> tuple[DayRi
                 "slippage": str(max(slip_cost, Decimal(0)).quantize(Decimal("0.01"))),
             },
             "stop_premium": str(pos.setup.stop_premium) if pos.setup.stop_premium else None,
+            "final_stop_premium": str(pos.stop_premium) if pos.stop_premium else None,
+            "trail": pos.trail,
             "target_premium": str(pos.setup.target_premium) if pos.setup.target_premium else None,
             "pricing": pos.setup.pricing,
             "decision": pos.decision.as_dict(),
@@ -418,10 +461,12 @@ def _close(pos: Position, risk: DayRisk, day: date, p: SimParams) -> tuple[DayRi
 
 # ---- spot-only study (spec §12.4) --------------------------------------------------------------------------
 def simulate_spot_day(
-    day: date, signals: list[SignalIn], spot: dict[str, list[Bar]], max_trades: int, p: SimParams
+    day: date, signals: list[SignalIn], spot: dict[str, list[Bar]], max_trades: int, p: SimParams,
+    levels: dict[str, list[Decimal]] | None = None,
 ) -> list[TradeResult]:
-    """Entry at the next bar's open, exit on the spot stop (stop first), target or square-off. Results are in
-    index points and R; no option, charge or rupee figure is produced."""
+    """Entry at the next bar's open, exit on the spot stop (stop first; trailed behind pivots when
+    `p.trailing`), the target (when `p.use_target_exit`) or square-off. Results are in index points and R; no
+    option, charge or rupee figure is produced."""
     sq = _sq_dt(day, p)
     out: list[TradeResult] = []
     opened = 0
@@ -437,20 +482,29 @@ def simulate_spot_day(
         long = sig.direction == "LONG"
         entry = bars[0].open
         risk = abs(entry - sig.stop)
+        stop = sig.stop
+        trail: list[dict] = []
+        day_levels = (levels or {}).get(sig.underlying) or []
         exit_px, reason, exit_ts = None, None, None
         for b in bars:
             if b.ts >= sq:
                 exit_px, reason, exit_ts = b.open, "SQUARE_OFF", b.ts
                 break
-            hit_stop = (b.low <= sig.stop) if long else (b.high >= sig.stop)
-            gap = (b.open <= sig.stop) if long else (b.open >= sig.stop)
-            hit_tgt = sig.target is not None and ((b.high >= sig.target) if long else (b.low <= sig.target))
+            hit_stop = (b.low <= stop) if long else (b.high >= stop)
+            gap = (b.open <= stop) if long else (b.open >= stop)
+            hit_tgt = p.use_target_exit and sig.target is not None and (
+                (b.high >= sig.target) if long else (b.low <= sig.target))
             if hit_stop:
-                exit_px, reason, exit_ts = (b.open if gap and b.ts > bars[0].ts else sig.stop), "STOP", b.ts
+                exit_px, reason, exit_ts = (b.open if gap and b.ts > bars[0].ts else stop), "STOP", b.ts
                 break
             if hit_tgt:
                 exit_px, reason, exit_ts = sig.target, "TARGET", b.ts
                 break
+            if p.trailing and day_levels:
+                new = trail_stop(sig.direction, sig.entry, stop, b.close, day_levels)
+                if new != stop:
+                    stop = new
+                    trail.append({"ts": (b.ts + FIVE).isoformat(), "spot_stop": str(stop)})
         if exit_px is None:
             exit_px, reason, exit_ts = bars[-1].close, "DATA_END", bars[-1].ts
         points = (exit_px - entry) if long else (entry - exit_px)
@@ -466,7 +520,8 @@ def simulate_spot_day(
                 exit_reason=reason,
                 entry_ts=sig.entry_ts,
                 exit_ts=exit_ts,
-                payload={"label": SPOT_STUDY_LABEL, "entry": str(entry), "exit": str(exit_px), "units": "index points"},
+                payload={"label": SPOT_STUDY_LABEL, "entry": str(entry), "exit": str(exit_px), "units": "index points",
+                         "trail": trail},
             )
         )
     return out

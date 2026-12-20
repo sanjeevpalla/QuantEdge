@@ -178,7 +178,7 @@ def test_bear_call_spread_strikes():
 
 
 # ---- risk engine --------------------------------------------------------------------------------------------
-LIMITS = R.RiskLimits.from_pcts(D(100_000), 0.5, 1.0, 2, 10)
+LIMITS = R.RiskLimits(max_trades=2, lots_per_trade=1)
 OK = R.Health(True, True, True, True)
 DAY = R.DayRisk(date(2026, 12, 21), D(100_000))
 
@@ -192,58 +192,38 @@ def cheap_setup(risk_per_unit="2", entry="20"):
     return st
 
 
-def test_limits_from_capital():
-    assert (LIMITS.per_trade_cap, LIMITS.daily_loss_limit) == (D(500), D(1000))
+def test_always_one_lot_whatever_the_risk():
+    """Spec v1.8: no rupee cap per trade; every allowed trade is one lot."""
+    for rpu in ("2", "10", "60"):
+        st = cheap_setup(risk_per_unit=rpu)
+        d = R.evaluate(st, DAY, LIMITS, OK, D(100_000))
+        assert d.allowed and d.lots == 1 and d.quantity == 65 and d.risk_inr == st.risk_for(1)
 
 
-def test_sizes_whole_lots_within_the_trade_cap():
-    st = cheap_setup()
-    d = R.evaluate(st, DAY, LIMITS, OK, D(100_000))
-    assert d.allowed and d.lots >= 1 and d.risk_inr <= 500
-    assert st.risk_for(d.lots + 1) > 500 or d.lots == LIMITS.max_lots
-
-
-def test_one_lot_over_the_cap_is_rejected_not_rounded():
-    st = cheap_setup(risk_per_unit="10")  # 650 per lot
-    d = R.evaluate(st, DAY, LIMITS, OK, D(100_000))
-    assert not d.allowed and R.RISK_OVER_TRADE_CAP in d.reasons and R.BELOW_ONE_LOT in d.reasons
-
-
-def test_spread_over_cap_has_its_own_reason():
+def test_spread_is_allowed_at_one_lot():
     st = S.build_credit_spread(chain(), "LONG", P, NOW)
+    d = R.evaluate(st, DAY, LIMITS, OK, D(10_000_000))
+    assert d.allowed and d.lots == 1
+
+
+def test_no_daily_loss_lock():
+    day = replace(DAY, opened_trades=1, realized_pnl=D(-50_000), charges=D(500)).with_locks(LIMITS)
+    assert day.state(LIMITS, OK) == R.RiskState.NORMAL
+    assert R.evaluate(cheap_setup(), day, LIMITS, OK, D(100_000)).allowed
+    old = replace(DAY, locked=frozenset({"DAILY_RISK_LOCKED"})).with_locks(LIMITS)  # stored before v1.8
+    assert old.locked == frozenset()
+
+
+def test_capital_must_cover_one_lot():
+    st = cheap_setup(entry="2000")
     d = R.evaluate(st, DAY, LIMITS, OK, D(100_000))
-    assert R.SPREAD_MAX_LOSS_OVER_CAP in d.reasons  # 50-point width x 65 is far above ₹500
-
-
-def test_shared_daily_budget_after_a_loss():
-    day = replace(DAY, opened_trades=1, realized_pnl=D(-700))
-    assert day.remaining_daily_risk(LIMITS) == 300
-    d = R.evaluate(cheap_setup(risk_per_unit="4"), day, LIMITS, OK, D(100_000))  # ~₹300+ per lot
-    assert d.lots <= 1 and (not d.allowed or d.risk_inr <= 300)
-
-
-def test_open_risk_reduces_the_budget_and_profits_do_not_enlarge_it():
-    assert replace(DAY, open_risk=D(450)).remaining_daily_risk(LIMITS) == 550
-    assert replace(DAY, realized_pnl=D(5000)).remaining_daily_risk(LIMITS) == 1000
+    assert not d.allowed and R.CAPITAL_EXCEEDED in d.reasons
 
 
 def test_trade_limit_lock():
     day = replace(DAY, opened_trades=2)
     d = R.evaluate(cheap_setup(), day, LIMITS, OK, D(100_000))
     assert not d.allowed and d.state == R.RiskState.TRADE_LIMIT_REACHED and R.TRADE_LIMIT in d.reasons
-
-
-def test_daily_lock_is_sticky_for_the_day():
-    day = replace(DAY, realized_pnl=D(-1000)).with_locks(LIMITS)
-    assert R.RiskState.DAILY_RISK_LOCKED in day.locked
-    recovered = replace(day, unrealized_pnl=D(2000))
-    assert recovered.state(LIMITS, OK) == R.RiskState.DAILY_RISK_LOCKED
-    assert not R.evaluate(cheap_setup(), recovered, LIMITS, OK, D(100_000)).allowed
-
-
-def test_charges_count_toward_the_daily_loss():
-    day = replace(DAY, realized_pnl=D(-950), charges=D(60))
-    assert day.state(LIMITS, OK) == R.RiskState.DAILY_RISK_LOCKED
 
 
 def test_data_guard_and_manual_pause():
@@ -254,10 +234,10 @@ def test_data_guard_and_manual_pause():
     assert R.evaluate(cheap_setup(), paused, LIMITS, OK, D(100_000)).state == R.RiskState.MANUAL_PAUSE
 
 
-def test_capital_limit_reduces_lots():
+def test_capital_limit_blocks_the_lot():
     st = cheap_setup(entry="500")  # 32,500 premium per lot
     d = R.evaluate(st, DAY, LIMITS, OK, D(70_000))
-    assert d.allowed and d.lots == 2
+    assert d.allowed and d.lots == 1  # always one lot (spec v1.8)
     d = R.evaluate(st, replace(DAY, capital_in_use=D(60_000)), LIMITS, OK, D(70_000))
     assert not d.allowed and R.CAPITAL_EXCEEDED in d.reasons
 
@@ -278,7 +258,7 @@ def test_stop_overrun_counts_in_full():
 
 
 def test_rejected_decision_cannot_open():
-    d = R.evaluate(cheap_setup(risk_per_unit="10"), DAY, LIMITS, OK, D(100_000))
+    d = R.evaluate(cheap_setup(risk_per_unit="10"), replace(DAY, opened_trades=2), LIMITS, OK, D(100_000))
     with pytest.raises(ValueError):
         R.record_open(DAY, d)
 

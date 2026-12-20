@@ -43,9 +43,11 @@ from app.paper.engine import (
     mark_to_market,
     settle,
 )
-from app.risk.engine import DayRisk, RiskDecision, RiskState, record_close, record_open
+from app.risk.engine import DayRisk, RiskDecision, record_close, record_open
+from app.risk.trailing import option_stop, trail_levels, trail_stop
 from app.settings.schema import AppConfig
 from app.settings.service import get_active, update_section
+from app.strategies.config import load_shared
 
 QuoteFetcher = Callable[[list[str]], dict]
 TWO = Decimal("0.01")
@@ -134,7 +136,8 @@ def state_of(pos: PaperPosition) -> PositionState:
                          tuple(LegState(leg["contract_key"], leg["symbol"], leg["side"], Decimal(leg["tick"]),
                                         Decimal(leg["entry"])) for leg in pos.legs),
                          None if pos.stop_premium is None else Decimal(pos.stop_premium),
-                         None if pos.target_premium is None else Decimal(pos.target_premium))
+                         None if pos.target_premium is None or not (pos.payload or {}).get("target_exit", True)
+                         else Decimal(pos.target_premium))
 
 
 def _last_quotes(pos: PaperPosition) -> dict[str, Quote]:
@@ -166,7 +169,11 @@ def open_position(db: Session, sig: StrategySignal, setup: OptionSetup, setup_ro
                                                                             leg.quote.quote_ts).as_dict()
                                      for leg in setup.legs},
                         payload={"decision": decision.as_dict(), "entry_charges_estimate": str(decision.charges_inr),
-                                 "trigger_model": "OPTION_PREMIUM", "settings_exit": config.execution.model_dump()})
+                                 "trigger_model": "OPTION_PREMIUM", "settings_exit": config.execution.model_dump(),
+                                 "target_exit": load_shared().target.fixed_exit, "pricing": setup.pricing,
+                                 "spot_entry": str(sig.entry), "spot_stop": str(sig.stop),
+                                 "initial_stop_premium": str(setup.stop_premium) if setup.stop_premium else None,
+                                 "trail": []})
     db.add(pos)
     db.flush()
     for leg in setup.legs:
@@ -237,19 +244,65 @@ def _feed_alerts(db: Session, d: date, feed_ok: bool, market_open: bool, now: da
                 f"{A.PAPER_LABEL}\nMarket data feed live again at {A.ist(now)} IST.")
 
 
-def _lock_alert(db: Session, d: date, config: AppConfig) -> None:
+def _persist_locks(db: Session, d: date, config: AppConfig) -> None:
     from app.options.service import limits_for, persist_locks
 
     row = db.get(DailyRiskState, d)
-    if row is None:
+    if row is not None:
+        day = _day(row)
+        persist_locks(db, day, limits_for(day, config))
+
+
+# ---- trailing stop (rulebook §2.9.1) -----------------------------------------------------------------------
+def _trail(db: Session, pos: PaperPosition, ctx_cache: dict, today: date) -> None:
+    """Step the stop of a long option behind each pivot a final 5-minute candle closed beyond since entry."""
+    from app.strategies.service import build_context
+
+    tp = load_shared().target
+    pl = pos.payload or {}
+    if not tp.trailing_enabled or tp.trailing is None or pos.mode != "BUY_OPTIONS" or "spot_stop" not in pl:
         return
-    day = _day(row)
-    limits = limits_for(day, config)
-    persist_locks(db, day, limits)
-    if RiskState.DAILY_RISK_LOCKED in day.with_locks(limits).locked:
-        A.queue(db, f"{d}|{A.DAILY_RISK_LOCK}", A.DAILY_RISK_LOCK, d,
-                f"{A.PAPER_LABEL}\nDaily risk lock: net P&L {A.inr(day.daily_net_pnl)} reached the "
-                f"{A.inr(limits.daily_loss_limit)} limit. No new paper entries today.")
+    if pos.underlying not in ctx_cache:
+        candles, sctx, _ = build_context(db, pos.underlying, today)
+        lv = trail_levels(sctx.pivots.get("daily", {}), sctx.cpr_top, sctx.cpr_bottom, list(tp.trailing.levels)) \
+            if sctx else []
+        ctx_cache[pos.underlying] = (candles, lv)
+    candles, levels = ctx_cache[pos.underlying]
+    if not levels:
+        return
+    last = pl.get("trail_last_ts")
+    spot_stop, entry = Decimal(pl["spot_stop"]), Decimal(pl["spot_entry"])
+    trail = list(pl.get("trail", []))
+    changed = False
+    for c in candles:
+        close_ts = c.ts + timedelta(minutes=5)
+        if close_ts <= pos.opened_at or (last and c.ts.isoformat() <= last):
+            continue
+        last = c.ts.isoformat()
+        new = trail_stop(pos.direction, entry, spot_stop, c.close, levels)
+        if new == spot_stop:
+            continue
+        spot_stop = new
+        leg = pos.legs[0]
+        q = (pos.last_quotes or {}).get(leg["contract_key"]) or {}
+        half = (Decimal(q["ask"]) - Decimal(q["bid"])) / 2 if q.get("bid") and q.get("ask") else Decimal(0)
+        pricing = pl.get("pricing") or {}
+        if pricing.get("iv") is None:
+            continue
+        prem = option_stop(Decimal(leg["strike"]), leg["option_type"] == "CE", pos.expiry, pricing["iv"],
+                           pricing.get("rate", 0.065), new, close_ts, half, Decimal(leg["tick"]))
+        if pos.stop_premium is None or prem > Decimal(pos.stop_premium):
+            pos.stop_premium = prem
+        trail.append({"candle_close": close_ts.isoformat(), "spot_close": str(c.close), "spot_stop": str(new),
+                      "stop_premium": str(pos.stop_premium)})
+        A.queue(db, f"{pos.id}|TRAIL|{new}", A.PAPER_TRAIL, pos.trading_date,
+                f"{A.PAPER_LABEL}\nTrailing stop {pos.underlying} {pos.structure.replace('_', ' ').lower()}: spot "
+                f"stop {new} after a close at {c.close} ({A.ist(close_ts)} IST); option stop {pos.stop_premium}.",
+                {"position_id": str(pos.id)})
+        changed = True
+    pos.payload = pl | {"trail_last_ts": last, "spot_stop": str(spot_stop), "trail": trail}
+    if changed:
+        db.flush()
 
 
 def monitor(db: Session, fetch: QuoteFetcher | None, now: datetime | None = None,
@@ -268,6 +321,7 @@ def monitor(db: Session, fetch: QuoteFetcher | None, now: datetime | None = None
     quotes, err = fetch_quotes(fetch, legs, now) if positions else ({}, None)
     out["error"] = err
     touched_days = {today}
+    ctx_cache: dict = {}
     for pos in positions:
         touched_days.add(pos.trading_date)
         st = state_of(pos)
@@ -286,6 +340,8 @@ def monitor(db: Session, fetch: QuoteFetcher | None, now: datetime | None = None
                    {"position_id": str(pos.id), "trading_date": pos.trading_date.isoformat()})
             out["closed"].append({"id": str(pos.id), "reason": RECOVERY_CLOSE})
             continue
+        _trail(db, pos, ctx_cache, today)
+        st = state_of(pos)
         p = exit_params(config, pos.trading_date)
         plan = check_exit(st, fresh, now, p, _last_quotes(pos))
         if plan is not None:
@@ -307,7 +363,7 @@ def monitor(db: Session, fetch: QuoteFetcher | None, now: datetime | None = None
             opens = db.scalars(select(PaperPosition.unrealized_pnl).where(
                 PaperPosition.trading_date == d, PaperPosition.status == "OPEN")).all()
             row.unrealized_pnl = _q2(sum((Decimal(x) for x in opens), Decimal(0)))
-        _lock_alert(db, d, config)
+        _persist_locks(db, d, config)
     db.flush()
     return out
 
@@ -368,7 +424,8 @@ def position_dict(p: PaperPosition, detail: bool = False, db: Session | None = N
            "unrealized_pnl": s(p.unrealized_pnl), "last_quotes": p.last_quotes,
            "last_marked_at": p.last_marked_at.isoformat() if p.last_marked_at else None,
            "gross_pnl": s(p.gross_pnl), "charges": s(p.charges), "net_pnl": s(p.net_pnl), "overrun": s(p.overrun),
-           "flags": p.flags, "signal_id": str(p.signal_id)}
+           "flags": p.flags, "signal_id": str(p.signal_id), "spot_stop": (p.payload or {}).get("spot_stop"),
+           "trail": (p.payload or {}).get("trail", [])}
     if detail and db is not None:
         orders = db.scalars(select(PaperOrder).where(PaperOrder.position_id == p.id)
                             .order_by(PaperOrder.created_at)).all()

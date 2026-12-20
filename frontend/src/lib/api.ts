@@ -36,7 +36,6 @@ export interface Me { username: string; csrf_token: string }
 export interface SettingsOut {
   version: number;
   config: Record<string, Record<string, unknown>>;
-  risk_amounts_inr: { max_risk_per_trade_inr: number; max_daily_loss_inr: number };
 }
 
 export interface FyersStatus { configured: boolean; authenticated: boolean; expires_at: string | null; redirect_uri: string }
@@ -100,13 +99,12 @@ export interface RiskStatus {
   state: string;
   data_guard_reasons: string[];
   start_capital: string;
-  per_trade_cap: string;
-  daily_loss_limit: string;
+  lots_per_trade: number;
   max_trades: number;
   opened_trades: number;
   daily_net_pnl: string;
   open_risk: string;
-  remaining_daily_risk: string;
+  capital_in_use: string;
   locks: string[];
   manual_pause: boolean;
   health: { feed_ok: boolean; broker_ok: boolean; master_ok: boolean; market_open: boolean };
@@ -142,8 +140,6 @@ export interface RiskEventOut {
   risk_inr: string | null;
   reasons: string[];
   state: string;
-  per_trade_cap: string;
-  remaining_daily_risk: string;
   one_lot_risk: string | null;
   structure: string;
 }
@@ -154,6 +150,8 @@ export interface BacktestSummary {
   id: string; created_at: string | null; status: string; mode: string; start_date: string; end_date: string;
   underlyings: string[] | null; capital_inr: string | null; trades: number | null; net_pnl: string | null;
   error: string | null; finished_at: string | null;
+  data: { data_from: string | null; data_to: string | null; days_with_data: number; weekdays_requested: number;
+          weekdays_without_data: number; partial: boolean } | null;
 }
 
 export interface BacktestGroupStats {
@@ -193,6 +191,7 @@ export interface PaperPositionOut {
   id: string; trading_date: string; underlying: string; strategy_ids: string[]; direction: string; structure: string;
   mode: string; status: "OPEN" | "CLOSED"; expiry: string; lots: number; quantity: number; legs: PaperLeg[];
   stop_premium: string | null; target_premium: string | null; planned_risk: string; capital: string;
+  spot_stop?: string | null; trail?: { candle_close: string; spot_close: string; spot_stop: string; stop_premium: string }[];
   opened_at: string; closed_at: string | null; exit_reason: string | null; unrealized_pnl: string | null;
   last_quotes: Record<string, { bid: string | null; ask: string | null; quote_ts: string }>;
   last_marked_at: string | null; gross_pnl: string | null; charges: string | null; net_pnl: string | null;

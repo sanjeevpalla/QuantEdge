@@ -137,7 +137,9 @@ class Strategy:
         if stop is None:
             reasons.append(STOP_TOO_WIDE)
         else:
-            if target_override is not None:
+            if self.shared.target.policy == "FIXED_R":
+                target, why = self.fixed_target(direction, entry, stop), None
+            elif target_override is not None:
                 target, why = target_override(entry, stop)
             else:
                 target, why = self.resolve_target(direction, entry, stop, barriers, room_multiple)
@@ -188,6 +190,12 @@ class Strategy:
             if 0 < dist <= limit:
                 return stop, name
         return None, None
+
+    def fixed_target(self, direction: Direction, entry: Decimal, stop: Decimal) -> Target:
+        """Rulebook §2.9 (v0.18.0) FIXED_R: always r_multiple x risk; levels never move or block the target."""
+        m = self.shared.target.r_multiple
+        risk = abs(entry - stop)
+        return Target(f"{m}R", q(entry + risk * m if direction == Direction.LONG else entry - risk * m), m)
 
     def resolve_target(
         self,

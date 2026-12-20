@@ -35,17 +35,18 @@ def test_od_long_with_room(strategies):
     assert "PREFERRED_SHAPE" in ev.flags  # strong bullish candle
 
 
-def test_od_r1_just_above_has_no_room(strategies):
+def test_od_r1_just_above_no_longer_blocks(strategies):
+    """Rulebook 0.18 FIXED_R: R1 just above no longer rejects; the target is 2R and the stop trails later."""
     c = ctx(pivots=pivots(daily={**DEFAULT_DAILY, "r1": 20080}))
     ev = only_trigger(run(strategies, "S01", bars([(19990, 20045, 19985, 20040)]), c))
-    assert ev.status == Status.REJECTED and INSUFFICIENT_ROOM in ev.reason_codes
-    assert "ODR_WATCH" not in ev.flags  # opened inside the range: no hand-over
+    assert ev.status == Status.CONFIRMED and ev.targets[0].name == "2R"
+    assert "ODR_WATCH" not in ev.flags
 
 
-def test_od_gap_up_without_room_hands_over_to_odr(strategies):
+def test_od_gap_up_with_r1_close_is_confirmed_without_handover(strategies):
     c = ctx(pivots=pivots(daily={**DEFAULT_DAILY, "r1": 20080}))
     ev = only_trigger(run(strategies, "S01", bars([(20010, 20045, 20005, 20040)]), c))
-    assert INSUFFICIENT_ROOM in ev.reason_codes and "ODR_WATCH" in ev.flags
+    assert INSUFFICIENT_ROOM not in ev.reason_codes and "ODR_WATCH" not in ev.flags
 
 
 def test_od_short_below_pdl(strategies):
@@ -235,7 +236,7 @@ GUR_C1 = (20160, 20170, 20120, 20125)
 def test_gap_up_rejection_signal(strategies):
     ev = only_trigger(run(strategies, "S09", bars([GUR_C1]), ctx(pivots=GUR_PIVOTS, other=other_for_short())))
     assert ev.status == Status.CONFIRMED and ev.direction == Direction.SHORT
-    assert ev.stop == D("20196.04") and ev.targets[0].name == "pdh"
+    assert ev.stop == D("20196.04") and ev.targets[0].name == "2R"  # FIXED_R
 
 
 def test_gap_up_rejection_no_setup_cases(strategies):
@@ -253,5 +254,5 @@ def test_gap_up_rejection_stop_too_wide_and_no_room(strategies):
     wide_ev = only_trigger(run(strategies, "S09", bars([(20160, 20260, 20120, 20125)]), wide))
     assert STOP_TOO_WIDE in wide_ev.reason_codes
     tight = ctx(pdh=20040, pivots=GUR_PIVOTS, other=other_for_short())
-    assert INSUFFICIENT_ROOM in only_trigger(run(strategies, "S09", bars([(20160, 20170, 20120, 20125)]),
-                                                 tight)).reason_codes
+    ev = only_trigger(run(strategies, "S09", bars([(20160, 20170, 20120, 20125)]), tight))
+    assert INSUFFICIENT_ROOM not in ev.reason_codes and ev.targets[0].name == "2R"  # rulebook 0.18 FIXED_R

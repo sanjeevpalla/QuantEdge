@@ -1,7 +1,7 @@
 # NIFTY & BANKNIFTY Intraday Options Trading Platform
 ## Product, Architecture and Implementation Specification
 
-**Document version:** 1.7  
+**Document version:** 1.8  
 **Status:** Implementation baseline for Claude  
 **V1 deployment target:** Local Windows development machine using Docker Desktop  
 **Primary broker/API:** FYERS API v3  
@@ -12,6 +12,7 @@
 
 | Version | Change |
 |---|---|
+| 1.8 | Owner decision (2026-12-20): the rupee loss caps are removed. No maximum loss per trade (was 0.5%) and no daily loss lock (was 1.0%, `DAILY_RISK_LOCKED` retired). Every trade is exactly one lot; it must still fit in available capital. The maximum of two trades per day stays. The target is always 2R from entry and spot stop (rulebook policy `FIXED_R`, no more `INSUFFICIENT_ROOM` rejection). It is a reference only: long options have no fixed target exit. They exit on a stop that trails behind the daily pivots and CPR after a 5-minute close beyond them, or at square-off (§10.5). Credit spreads are unchanged and close at square-off. §3, §3.1, §5.1, §10.4, §10.5, §11, §12.5, §13.1, §14.4 and §22 items 9 and 11 updated. Migration 0008 makes the cap columns of `risk_events` nullable. |
 | 1.7 | Live paper trading (Phase 6): §13.1 records the entry and exit model on live quotes, pause and emergency stop, square-off, restart recovery and what is stored; §14.4 records alert kinds, deduplication and Telegram delivery, and what is deferred (dashboard WebSocket, invalidation alerts). |
 | 1.6 | Backtesting (Phase 5): §12.5 records how backtests find contracts (FYERS expiry calendar and per-expiry contract lists), where lot sizes come from (dated reference table from NSE circulars; unknown dates are rejected), the fill and trigger model for OHLC-only option data, and how runs are stored; §10.4 now prices the long-option target at the signal time and rejects a setup whose target premium is not above its entry (`NO_OPTION_REWARD`); §22 item 12 records the first backtest results. |
 | 1.5 | Options and risk (Phase 4): §10.4 records how the option stop is modelled (Black-Scholes repricing at the spot stop, bid-implied volatility, time value left at square-off), the dated charge schedule, liquidity defaults, mode order and the spread margin estimate; §11.4 records what is stored (`option_setups`, `risk_events`, `daily_risk_state`) and the reason codes; §22 item 11 records the measured effect of the ₹500 cap at current lot sizes. |
@@ -85,10 +86,9 @@ Build a web-based platform for research, backtesting and paper trading of NIFTY 
 | Strategies | All 15 book strategies |
 | Option direction | Buying and selling |
 | Maximum opened trades per day | 2 |
-| Maximum risk per trade | 0.5% of start-of-day capital/equity |
-| Maximum daily risk/loss | 1.0% of start-of-day capital/equity |
-| Initial rupee risk/trade | ₹500 at ₹1,00,000 capital |
-| Initial daily loss limit | ₹1,000 at ₹1,00,000 capital |
+| Position size | Always 1 lot (v1.8) |
+| Maximum loss per trade / per day | None (removed in v1.8); one lot must fit in available capital |
+| Reward : risk | 1 : 2 target reference; the stop trails behind pivots (v1.8, §10.5) |
 | Backtesting | Required |
 | Live paper trading | Required |
 | Alerts | Telegram + web dashboard |
@@ -96,23 +96,19 @@ Build a web-based platform for research, backtesting and paper trading of NIFTY 
 
 ### 3.1 Risk calculation
 
-At the initial ₹1,00,000 capital:
+*Revised in v1.8 (owner decision 2026-12-20). Up to v1.7, risk per trade was capped at 0.5% and daily loss at 1.0% of start-of-day capital (₹500 and ₹1,000 at ₹1,00,000), and size was the whole lots that fitted the cap. Both caps are gone.*
 
-- `max_risk_per_trade = 100000 * 0.005 = ₹500`
-- `max_daily_loss = 100000 * 0.01 = ₹1,000`
-- `max_trades_per_day = 2`
+- Every paper trade is exactly **one lot** (`risk.lots_per_trade`, fixed at 1). There is no rupee limit on the loss at the stop, and no daily loss lock.
+- `max_trades_per_day = 2`, across NIFTY and BANKNIFTY combined. Each opened position counts as one trade. No scale-ins or averaging down. A re-entry after a close counts as another trade.
+- The capital the lot needs (premium plus round-trip costs for a long option; full width for a credit spread) must fit in start-of-day capital less the capital already in use, or the trade is rejected (`CAPITAL_EXCEEDED`). Start-of-day capital is initial capital plus all earlier days' net P&L.
 
-Risk is calculated in INR for the entire position, including all legs, quantity, estimated brokerage, taxes, bid/ask spread and slippage. Position size must be rounded down to valid lot multiples. If even one lot exceeds the remaining risk budget, reject the setup; do not round risk upward.
+Risk is still computed in INR for the whole position, with all legs, quantity, estimated charges, bid/ask spread and slippage. It is shown and stored with every setup and decision, but it no longer limits the trade.
 
-**Risk versus capital.** For a long option, the per-trade risk is the planned loss if the stop is hit, not the premium paid. The premium paid is capital deployed. Example: one lot bought at a premium of ₹100 deploys ₹100 × lot size of capital, but if the option stop is set so that the loss at the stop (plus costs and slippage buffer) is ₹500, the trade uses ₹500 of risk budget. Capital deployed is checked separately against available capital (§11.1). For defined-risk credit spreads, risk remains the structure's maximum loss (§3.2, §11.2).
+**Risk versus capital.** For a long option, the risk is the planned loss if the *initial* stop is hit, not the premium paid. The premium paid is capital deployed. For defined-risk credit spreads, risk remains the structure's maximum loss (§3.2, §11.2).
 
-**Stop overrun.** A stop-based risk figure is a plan, not a guarantee. A gap, fast move or illiquid quote can fill a stop beyond its level, so a realised loss can exceed ₹500. The system must include a configurable slippage/gap buffer in the risk figure, record every stop overrun (planned vs realised loss), and count realised losses in full toward the daily loss limit.
+**Stop overrun.** A stop is a plan, not a guarantee. A gap, fast move or illiquid quote can fill a stop beyond its level. The slippage/gap buffer stays in the risk figure, and every stop overrun (planned vs realised loss) is recorded and reported.
 
-Daily loss accounting must include realized P&L, unrealized P&L and estimated charges for the current trading day. Once daily loss reaches the configured limit, block all new trades and mark the system `DAILY_RISK_LOCKED`. Do not reset this lock until the next valid trading session.
-
-Each opened position counts as one trade. No scale-ins or averaging down in V1. A closed trade followed by a re-entry counts as another trade. Maximum two opened positions per trading day across both indices combined.
-
-The risk budget is shared across NIFTY and BANKNIFTY. If the first trade loses ₹700, no more than ₹300 daily loss capacity remains for any second trade. A second trade must also independently pass the per-trade ₹500 cap.
+Daily P&L still includes realized P&L, unrealized P&L and estimated charges, and is shown on the dashboard; it no longer blocks trades.
 
 ### 3.2 Option-selling safety requirement
 
@@ -246,7 +242,7 @@ flowchart TB
 5. **Strategy engine:** Fifteen isolated strategy modules sharing a common interface.
 6. **Signal lifecycle manager:** Candidate → confirmed → options-mapped → risk-approved → paper-open → closed/invalidated/expired. Deduplicate signals.
 7. **Options engine:** Contract discovery, expiry/strike selection, option type, spread construction, liquidity checks, premium calculations, payoff and margin estimates.
-8. **Risk engine:** Enforce daily max trades, per-trade risk and daily loss limits before any paper trade is opened.
+8. **Risk engine:** Enforce the daily trade limit, one lot per trade, capital, health and setup checks before any paper trade is opened (no rupee loss caps since v1.8).
 9. **Backtesting engine:** Event-driven historical replay, option contract simulation, costs, slippage, fills and performance metrics.
 10. **Paper broker:** Simulate fills and exits using live option quotes without placing actual orders.
 11. **Alerts:** Telegram and in-app alerts with deduplication and delivery status.
@@ -547,7 +543,20 @@ Provide settings for: strategy mode (`BUY_OPTIONS`, `DEFINED_RISK_SELLING`, `BOT
 - **Spreads.** Maximum loss = (width − net credit) × quantity + charges, with charges for four orders at the maximum-loss close. The margin estimate is the full width × quantity (conservative); the broker's SPAN margin is not queried in V1.
 - **Mode order.** `options.modes` is tried in order (default: buy options, then credit spreads). Every structure is built, risk-checked and stored; the first one the risk engine allows is marked `selected`.
 - **Option target (v1.6).** The target premium is the Black-Scholes price at the spot target with time to expiry taken *now* (the higher premium, so the harder target), less half the spread. A long option whose target premium is not above its entry has no reward and is rejected (`NO_OPTION_REWARD`); near expiry, pricing the target at square-off made the "target" a loss.
+- **v1.8:** the target premium above is the 2R reference shown on the setup and alert; it is not an exit (§10.5). `NO_OPTION_REWARD` still applies.
 - **Stale signals.** A signal whose candle closed more than `max_signal_age_seconds` (default 240) earlier is not priced (`SIGNAL_STALE`).
+
+### 10.5 Fixed 2R target and pivot trailing stop (v1.8)
+
+- **Target.** The spot target is always entry ± 2 × (entry − spot stop) (rulebook shared policy `FIXED_R`, r_multiple 2). Pivot and CPR levels no longer set the target, and a lack of room to the next level no longer rejects a signal (`INSUFFICIENT_ROOM` is retired; `NEAREST_OF` is kept in code for old rule versions only).
+- **No fixed exit.** With `fixed_exit: false` (shared rulebook) a long option does not exit at the 2R premium. It exits only on its stop, at square-off, or by manual or emergency close.
+- **Trailing levels.** The day's daily pivot P, R1–R3, S1–S3 and the CPR top and bottom, sorted and de-duplicated.
+- **Rule (long).** After each 5-minute spot candle *closes* (trigger `CANDLE_CLOSE_BEYOND`), take the highest level that lies strictly between the entry and that close. If one exists, the spot stop moves to the level just below it. Example: close above R1 → stop to the CPR top or P (whichever lies just below R1); close above R2 → stop to R1. If the crossed level is the lowest level, the stop stays. Short signals mirror this (close below S1 → stop to the level just above S1).
+- **Never loosens.** The spot stop only moves toward the trade; the option stop only rises.
+- **Option stop.** On each move the option is repriced with Black-Scholes at the new spot stop, using the volatility implied at entry and time to expiry from now, less half the current bid-ask spread, rounded down to the tick. If that is below the current option stop, the stop is unchanged.
+- **Scope.** Long options only. Credit spreads have no stop and close at square-off.
+- **Live.** The paper monitor applies the rule to each new final candle after the position opened, stores every move in the position payload (`trail`), and queues a `PAPER_TRAIL` alert.
+- **Backtest.** The rule is applied at each spot bar close; the new option stop applies from the next bar (half spread from the assumed spread on the bar's open). The spot-only study applies the same rule to the spot stop.
 
 ## 11. Risk engine (mandatory gate)
 
@@ -558,13 +567,11 @@ The risk engine is the only component allowed to authorize a paper position. Str
 Reject a trade if any condition is true:
 
 - Daily opened-trade count is already 2.
-- Daily realized + unrealized loss + estimated charges has reached the daily loss cap.
-- Proposed risk exceeds ₹500 or the remaining daily risk budget. For a long option, proposed risk is the stop-based risk in §11.2; for a credit spread, its defined maximum loss.
+- *(v1.8: the daily loss cap and the ₹500 per-trade cap are removed; risk is computed and stored but does not reject.)*
 - A long option has no valid option stop level, or its stop is too close to survive the current bid/ask spread.
 - Contract is illiquid, stale or invalid.
 - Spread maximum loss cannot be determined.
-- Position size is below one lot, or premium outlay / margin exceeds available capital.
-- Another open position would cause total combined risk to exceed the daily cap.
+- One lot's premium outlay / margin exceeds available capital (start-of-day capital less capital in use).
 - Feed, broker session, market status or instrument master is unhealthy.
 - Strategy is disabled, not ready, or has unresolved required rule conditions.
 
@@ -589,27 +596,27 @@ For a defined-risk credit spread:
 
 For a debit spread, calculate max loss as net debit paid plus costs.
 
-`allowed_quantity = floor_to_lot((min(per_trade_cap, remaining_daily_risk)) / risk_per_lot)`, where `risk_per_lot` is the stop-based risk per lot for long options and the defined maximum loss per lot for spreads, both including costs.
-
-If `allowed_quantity < 1 lot`, reject. Then reduce `allowed_quantity` further (in whole lots) if `capital_deployed` would exceed available capital; if that leaves less than one lot, reject.
+`quantity = 1 lot` (v1.8). The risk of that lot is computed as above and stored. If its `capital_deployed` exceeds available capital, reject (`CAPITAL_EXCEEDED`).
 
 Daily loss calculation:
 
 `daily_net_pnl = realized_gross_pnl + unrealized_mark_to_market_pnl - estimated_or_actual_charges`.
 
-Block new trades when `daily_net_pnl <= -daily_loss_limit`. Also stop new entries if open risk plus realized losses can breach the configured daily budget. Open risk for a long option is its remaining stop-based risk; for a spread, its remaining maximum loss. Do not rely only on closed P&L. A stop overrun counts at its full realised loss.
+`daily_net_pnl` and open risk are reported; since v1.8 they do not block new trades. A stop overrun is recorded at its full realised loss.
 
 ### 11.3 Risk state machine
 
 - `NORMAL`: new setups can be considered.
 - `TRADE_LIMIT_REACHED`: two positions have been opened today.
-- `DAILY_RISK_LOCKED`: daily loss cap reached.
+- *(`DAILY_RISK_LOCKED` retired in v1.8.)*
 - `DATA_GUARD`: market feed or contract data unhealthy.
 - `MANUAL_PAUSE`: user paused paper trading.
 
-Only the next trading session may automatically clear `TRADE_LIMIT_REACHED` and `DAILY_RISK_LOCKED`. `DATA_GUARD` clears only after feed/data health is restored. `MANUAL_PAUSE` requires user action.
+Only the next trading session may automatically clear `TRADE_LIMIT_REACHED`. `DATA_GUARD` clears only after feed/data health is restored. `MANUAL_PAUSE` requires user action.
 
-### 11.4 Implementation (Phase 4)
+### 11.4 Implementation (Phase 4; caps removed in v1.8)
+
+*v1.8:* `RiskLimits` is now the trade limit and `lots_per_trade` (1). The decision is one lot unless a check fails. The remaining reason codes are `TRADE_LIMIT_REACHED`, `MANUAL_PAUSE`, the data-guard codes, `STRATEGY_NOT_ENABLED`, `SETUP_INVALID` and `CAPITAL_EXCEEDED`. `risk_events.per_trade_cap` and `remaining_daily_risk` are null for new decisions. Stored settings that still carry `max_risk_per_trade_pct` or `max_daily_loss_pct` are read with those keys dropped. The text below describes the Phase 4 engine.
 
 The engine (`app/risk/engine.py`) is pure: day state, limits, health and a setup in; a decision out. Caps are percentages of start-of-day capital, which is initial capital plus all earlier days' net P&L. The daily budget for a new trade is the daily limit, less today's net loss (profits never enlarge it), less open risk. `TRADE_LIMIT_REACHED` and `DAILY_RISK_LOCKED` are sticky for the day. Charges count toward the daily loss. A stop overrun is booked at its full realised loss and its size recorded.
 
@@ -663,15 +670,15 @@ If historical options data is unavailable, allow a separate `UNDERLYING_SIGNAL_B
 
 ### 12.5 Implementation (Phase 5)
 
-- **Runs.** A backtest is a stored `backtest_runs` row (parameters, status QUEUED → RUNNING → DONE/FAILED, versions, coverage, metrics, assumptions) with one `backtest_trades` row per confirmed signal: `TRADE` with legs, fills, costs and P&L, or `REJECTED` with reasons. Started from the Backtests page or `POST /api/v1/backtests` (run by the Celery worker), or synchronously with the `backtest` CLI. Requests may override capital and the risk percentages, never above the spec ceilings; at most 800 days per run.
+- **Runs.** A backtest is a stored `backtest_runs` row (parameters, status QUEUED → RUNNING → DONE/FAILED, versions, coverage, metrics, assumptions) with one `backtest_trades` row per confirmed signal: `TRADE` with legs, fills, costs and P&L, or `REJECTED` with reasons. Started from the Backtests page or `POST /api/v1/backtests` (run by the Celery worker), or synchronously with the `backtest` CLI. Requests may override capital and the trade limit, never above the spec ceilings (v1.8: the retired risk-percentage keys are ignored); at most 800 days per run.
 - **Versions.** Each run stores the code build, rulebook and per-rule versions, context version, settings version, a hash of the lot-size table, the charge schedules and the trigger model, so a result can be reproduced or explained.
 - **Signals.** The live strategy engine replays stored final 5-minute index candles day by day, with the same market context and shared checks as live (no look-ahead). Days without index candles are listed as missing coverage.
 - **Contracts.** The expiry is the nearest listed expiry as of the trade date from FYERS `expiry_dates` (refreshed each run, stored in `option_expiries`; monthly = a futures contract shares the expiry). Strikes come from the contract list FYERS reports for that expiry (`history_underlying_symbols`, stored in `expired_contract_lists`) or the current symbol master for unexpired contracts, so contracts that later disappeared are still there (no survivorship bias). ATM is chosen from the spot at the signal candle; only the strikes around it are downloaded.
 - **Lot sizes.** A dated reference table (`app/backtest/reference/lot_sizes.yaml`) keyed by contract expiry, each entry citing its NSE circular: NIFTY 65 from expiry 2026-01-06, BANKNIFTY 30 from expiry 2026-01-27 (NSE/FAOP/70616). Contracts expiring before the first entry are rejected (`LOT_SIZE_UNKNOWN`), never guessed.
 - **Option data.** 5-minute candles with OI from FYERS (`fno_historical_data` for expired contracts, `history` otherwise), stored per contract-day with `data_coverage`; each day used is recorded as `SINGLE_SOURCE` in `data_reconciliations` and the id is kept on each trade leg. Requests are paced under the FYERS limits (8/s, 180/min) and retried after a rate-limit reply; a day that still fails is recorded `FAILED` and retried on a later run.
 - **Fills.** There is no historical bid/ask. The option bar's open is taken as the mid, with an assumed spread (default 1% of premium) and slippage ticks (default 1) per fill. Entry is at the open of the bar after the signal candle. Setups are built by the live code (`build_long_option`, `build_credit_spread`) on a synthetic quote and checked by the live risk engine; quote-age and day-volume filters are replaced by a per-bar volume minimum.
-- **Exits.** Long options exit on the option premium (`OPTION_PREMIUM` trigger): stop checked before target within a bar; a bar opening through the stop fills at its open (overrun counted in full); otherwise square-off at 15:20 IST. Credit spreads have no stop and close at square-off. Charges use the schedule in force on the trade date.
-- **Capital.** Risk caps use start-of-day capital, which carries the previous days' net P&L.
+- **Exits.** Long options exit on the option premium (`OPTION_PREMIUM` trigger). Since v1.8 there is no target exit and the stop trails (§10.5). Before v1.8, the stop was checked before the target within a bar; a bar opening through the stop fills at its open (overrun counted in full); otherwise square-off at 15:20 IST. Credit spreads have no stop and close at square-off. Charges use the schedule in force on the trade date.
+- **Capital.** One lot per trade (v1.8); the lot must fit in start-of-day capital, which carries the previous days' net P&L, less capital in use.
 - **Metrics.** As §12.2, plus a chronological 60/20/20 train/validation/test split of the trading days. Spot-only runs (§12.4) report index points and carry the required label.
 
 ## 13. Live paper-trading engine
@@ -689,8 +696,8 @@ If historical options data is unavailable, allow a separate `UNDERLYING_SIGNAL_B
 
 - **Entry.** When a live confirmed signal's first allowed setup is selected (§10.4), it is opened at once as a paper position, filled at the quotes it was priced on: buy legs at the ask plus `entry_slippage_ticks`, sell legs at the bid less them. The position, one `paper_orders` row and one `paper_fills` row per leg (with the bid, ask and quote time used) are stored, and the day's `daily_risk_state` books the trade, its counted risk and capital.
 - **Monitor.** A worker task runs every 5 seconds in the session (and at any time while a position is open), one run at a time. It reads best bid/ask for every open leg from FYERS `/data/quotes` (market data only), stamped with the fetch time; a zero or missing bid/ask is missing.
-- **Exits.** Long options: when the bid is at or below the option stop, the position is sold at that bid less `exit_slippage_ticks` (not at the stop level); when the bid reaches the option target, the same. Credit spreads have no stop or target. Every position is closed at the square-off time (default 15:20 IST) at bid (sell legs) / ask (buy legs). A quote older than `max_exit_quote_age_seconds` (default 15) never triggers an exit. If no fresh quote arrives within `last_quote_close_after_minutes` (default 10) of square-off, the position is closed on its last marked quote and flagged `LAST_QUOTE_CLOSE`.
-- **P&L.** Charges for every simulated order use the dated schedule (§10.4). The realised loss counts in full against the day; a loss beyond the planned risk is a stop overrun, stored on the position and flagged. Open positions are marked at bid/ask each run and their unrealised P&L counts toward the daily lock (§11.2).
+- **Exits.** Long options: when the bid is at or below the option stop, the position is sold at that bid less `exit_slippage_ticks` (not at the stop level). Since v1.8 there is no target exit; the stop trails behind pivots (§10.5). Credit spreads have no stop or target. Every position is closed at the square-off time (default 15:20 IST) at bid (sell legs) / ask (buy legs). A quote older than `max_exit_quote_age_seconds` (default 15) never triggers an exit. If no fresh quote arrives within `last_quote_close_after_minutes` (default 10) of square-off, the position is closed on its last marked quote and flagged `LAST_QUOTE_CLOSE`.
+- **P&L.** Charges for every simulated order use the dated schedule (§10.4). The realised loss counts in full against the day; a loss beyond the planned risk is a stop overrun, stored on the position and flagged. Open positions are marked at bid/ask each run (v1.8: there is no daily lock).
 - **Controls.** `execution.paper_paused` is a global pause, kept across days and restarts: no new paper entry (the risk engine rejects with `MANUAL_PAUSE`); open positions are still managed. Emergency stop pauses and closes every open position now, on fresh quotes or else the last marked quote (flagged). A single position can be closed manually on a fresh quote. Each action is audited.
 - **Restart recovery.** All state is in PostgreSQL; the monitor reads open positions and the day's risk row on every run. A position still open from an earlier trading day (the stack was down at square-off) is closed on its last marked quote, booked to its own day, flagged `LAST_QUOTE_CLOSE` and logged as a system event; with no quote at all it stays open and is reported.
 - **Paper-only guard.** No module under `app/paper` calls a broker order or transaction endpoint; a test checks the source for order method names.
@@ -736,7 +743,7 @@ Send follow-up alerts for paper entry, exit, stop, target, invalidation, data di
 ### 14.4 Implementation (Phase 6)
 
 - Alerts are stored in `alerts` once per dedupe key with their delivery status (`PENDING`, `SENT`, `FAILED` with up to 5 attempts, `SKIPPED` when Telegram is off or not configured) and shown on the Paper Positions page.
-- Kinds: `SETUP_APPROVED` (the §14.1 payload, labelled `PAPER TRADE IDEA — NOT EXECUTED`), `PAPER_ENTRY`, `PAPER_EXIT` (stop, target, square-off, manual, emergency or recovery), `DAILY_RISK_LOCK`, `DATA_DISCONNECT` / `DATA_RECONNECTED` (feed state transitions in market hours) and `PAPER_PAUSED`. A rejected candidate never produces an alert.
+- Kinds: `SETUP_APPROVED` (the §14.1 payload, labelled `PAPER TRADE IDEA — NOT EXECUTED`), `PAPER_ENTRY`, `PAPER_EXIT` (stop, target, square-off, manual, emergency or recovery), `PAPER_TRAIL` (stop moved, v1.8; replaces `DAILY_RISK_LOCK`), `DATA_DISCONNECT` / `DATA_RECONNECTED` (feed state transitions in market hours) and `PAPER_PAUSED`. A rejected candidate never produces an alert.
 - Telegram: plain-text `sendMessage` through the bot in `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` (`.env`, never stored in the database); delivery runs every 10 seconds. A test message can be sent from Settings.
 - Deferred: the dashboard WebSocket (§15) is replaced by polling (5-15 s); invalidation alerts do not apply because entries are taken immediately on the signal; backtest CSV download is not built yet.
 
@@ -921,7 +928,7 @@ Given the same market-data fixture, instrument master, rule version and settings
 - [ ] Historical options P&L uses actual contract-specific historical data.
 - [ ] Costs, bid/ask spread, slippage and conservative intrabar fill assumptions are included.
 - [ ] Maximum 2 opened trades/day is enforced across both underlyings.
-- [ ] Maximum ₹500 risk to stop per trade (including costs and slippage buffer) and ₹1,000 daily loss are enforced at ₹1 lakh capital.
+- [ ] Every trade is one lot and must fit in available capital; at most 2 trades per day (v1.8: no rupee loss caps).
 - [ ] Premium outlay is checked against available capital separately from risk.
 - [ ] Stop overruns are recorded and reported in backtests and paper results.
 - [ ] Risk budget is shared across open positions and realized losses.
@@ -971,7 +978,7 @@ Given the same market-data fixture, instrument master, rule version and settings
 - Contract/expiry/strike discovery.
 - Long option and defined-risk spread payoff engine.
 - Liquidity/quote freshness checks.
-- Shared risk engine with 2 trades/day, ₹500/trade, ₹1,000/day.
+- Shared risk engine with 2 trades/day, one lot per trade (v1.8; was ₹500/trade, ₹1,000/day).
 
 ### Phase 5 — Backtesting
 
@@ -1125,12 +1132,14 @@ This is an initial config shape. Validate and refine it with Pydantic; do not as
 6. **Exchange contract changes:** Expiry day, lot size, strike interval and symbol naming may change. Always discover from current contract metadata and exchange notices.
 7. **Operational outages:** WebSocket disconnects, stale quotes, token expiry, internet loss and Windows host sleep/restart can invalidate setups. The safe response is to pause new entries and flag the system.
 8. **Stop-based risk and gaps (v1.2):** Long-option risk is the planned loss at the stop. Gaps and fast markets can fill stops worse than planned, so realised losses may exceed ₹500. Mitigations: a non-zero slippage/gap buffer, bid-side stop simulation, overrun tracking, and full realised loss counted toward the daily limit.
-9. **Decided — credit-spread risk model:** V1 sizes credit spreads by width-based maximum loss only; a stop-based model for spreads is not permitted. At ₹500 per trade, most one-lot spreads will exceed the cap and be rejected, so defined-risk selling is expected to produce few trades. The risk engine must record these as `SPREAD_MAX_LOSS_OVER_CAP` rejections so the effect is visible in backtests and the journal.
+9. **Decided — credit-spread risk model** (the ₹500 cap mentioned here was removed in v1.8; spreads are one lot if capital allows)**:** V1 sizes credit spreads by width-based maximum loss only; a stop-based model for spreads is not permitted. At ₹500 per trade, most one-lot spreads will exceed the cap and be rejected, so defined-risk selling is expected to produce few trades. The risk engine must record these as `SPREAD_MAX_LOSS_OVER_CAP` rejections so the effect is visible in backtests and the journal.
 10. **Regulatory/broker conditions:** Before any future live execution phase, review current SEBI/exchange algo-trading requirements, broker API terms, static-IP requirements (if applicable), order tagging and approval processes. Do not infer that a paper-trading implementation is automatically approved for live automation.
 
-11. **Measured effect of the ₹500 cap (2026-12-20).** Priced on the live chain (Friday 18 Dec close; NIFTY lot 65, BANKNIFTY lot 30) with the §10.4 model, one ATM lot costs roughly: NIFTY ₹240–620 for a 0.1% spot stop, ₹1,100–1,500 for 0.2%, ₹2,000–2,400 for 0.3%; BANKNIFTY ₹660–810 for 0.05% and ₹1,250–1,350 for 0.1%. Credit spreads one strike wide cost about ₹1,750–2,050 per lot at maximum loss. The 30 confirmed signals of the Phase 3 replay had spot stops from 0.03% to 0.51% (median about 0.15%). So at ₹1,00,000 capital only NIFTY signals with stops of about 0.1% or less fit one lot; BANKNIFTY and spreads are rejected (`RISK_OVER_TRADE_CAP`, `SPREAD_MAX_LOSS_OVER_CAP`). This is the approved rule working as written; changing it is a user decision (capital, cap percentage, or strike policy).
+11. **Measured effect of the ₹500 cap (2026-12-20; superseded by v1.8, which removes the cap).** Priced on the live chain (Friday 18 Dec close; NIFTY lot 65, BANKNIFTY lot 30) with the §10.4 model, one ATM lot costs roughly: NIFTY ₹240–620 for a 0.1% spot stop, ₹1,100–1,500 for 0.2%, ₹2,000–2,400 for 0.3%; BANKNIFTY ₹660–810 for 0.05% and ₹1,250–1,350 for 0.1%. Credit spreads one strike wide cost about ₹1,750–2,050 per lot at maximum loss. The 30 confirmed signals of the Phase 3 replay had spot stops from 0.03% to 0.51% (median about 0.15%). So at ₹1,00,000 capital only NIFTY signals with stops of about 0.1% or less fit one lot; BANKNIFTY and spreads are rejected (`RISK_OVER_TRADE_CAP`, `SPREAD_MAX_LOSS_OVER_CAP`). This is the approved rule working as written; changing it is a user decision (capital, cap percentage, or strike policy).
 
 12. **First backtests (2026-12-20, 23 Jul – 18 Dec 2026, both indices, all 15 strategies, Settings defaults otherwise).** Spot history held covers 102 trading days. At ₹1,00,000 capital: 29 confirmed signals, **0 trades**; every signal was rejected (`BELOW_ONE_LOT`/`RISK_OVER_TRADE_CAP` for long options, `SPREAD_MAX_LOSS_OVER_CAP` for spreads), confirming item 11. With capital set to ₹10,00,000 (caps ₹5,000/₹10,000): 24 trades, win rate 42%, net −₹8,075 after ₹3,499 charges and ₹8,441 assumed spread, profit factor 0.79, maximum drawdown ₹20,091. Spot signal study over the same days: 28 trades, win rate 39%, expectancy −1.3 index points, profit factor 0.98. Five months is too short to judge the strategies, and backtests before January 2026 need older lot sizes in the reference table and a longer spot backfill.
+
+13. **Backtests under v1.8 (2026-12-20, same days, ₹1,00,000 capital, one lot, fixed 2R reference, pivot trailing stop, no target exit).** 110 confirmed signals (29 under v1.7; the extra ones were `INSUFFICIENT_ROOM` rejections before). Options: 88 trades, win rate 32%, net +₹15,729 after ₹7,342 charges and ₹11,914 assumed spread, profit factor 1.14, average 0.15R, maximum drawdown ₹32,917 (a third of capital). Rejected: 13 setup invalid, 13 low open interest, 10 premium out of range, 9 trade limit (counts overlap). The chronological split is uneven: train +₹3,285 (PF 1.05), validation +₹13,815 (PF 1.36), test −₹1,371 (PF 0.76, 7 trades). Spot signal study: 97 trades, win rate 39%, expectancy +16.3 index points, profit factor 1.31. Without a loss cap, one BANKNIFTY or wide-stop NIFTY lot can lose several thousand rupees; the sample is still too short to judge.
 
 ## 23. Official references
 

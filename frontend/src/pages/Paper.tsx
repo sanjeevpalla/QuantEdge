@@ -61,8 +61,9 @@ export function Paper() {
     <>
       <h1>Paper positions {status.data && <Status value={status.data.mode.toLowerCase()} />}</h1>
       <p className="lead">
-        Simulated positions opened by the risk engine on live option quotes. Long options exit when the bid crosses the option stop or target
-        (filled at that bid, not the stop level); spreads close at square-off. Nothing is sent to a broker.
+        Simulated positions opened by the risk engine on live option quotes. Long options exit when the bid crosses the option stop
+        (filled at that bid, not the stop level) or at square-off; the target shown is the 2R premium, for reference only.
+        After a 5-minute close beyond a pivot the stop steps behind it and never loosens. Spreads close at square-off. Nothing is sent to a broker.
       </p>
       <div className="toolbar">
         <label>Date <input type="date" value={day} onChange={(e) => setDay(e.target.value)} /></label>
@@ -84,7 +85,8 @@ export function Paper() {
                   <td className="small">{words(p.structure)}<div className="muted">exp. {p.expiry}</div></td>
                   <td className="small">{p.legs.map((l) => <div key={l.contract_key}>{l.side} {l.strike} {l.option_type} {l.entry} → {l.exit ?? "…"}</div>)}</td>
                   <td>{p.lots} <span className="muted small">({p.quantity})</span></td>
-                  <td className="small">{p.stop_premium ?? "—"} / {p.target_premium ?? "—"}</td>
+                  <td className="small">{p.stop_premium ?? "—"} / {p.target_premium ?? "—"}
+                    {p.trail && p.trail.length > 0 && <div className="muted">trailed {p.trail.length}× · spot stop {p.spot_stop}</div>}</td>
                   <td>{inr(p.planned_risk)}</td>
                   <td>{p.status === "OPEN" ? <Status value="live" /> : <span className="small">{words(p.exit_reason)} {t(p.closed_at)}</span>}
                     {p.flags.length > 0 && <div className="small error">{p.flags.map(words).join(", ")}</div>}</td>

@@ -55,11 +55,21 @@ class StopParams(_Strict):
     max_distance_pct: Decimal
 
 
+class TrailingParams(_Strict):
+    """Rulebook §2.9.1 (v0.18.0): step the stop behind each pivot a final 5-minute candle closes beyond."""
+
+    levels: list[Literal["pp", "r1", "r2", "r3", "s1", "s2", "s3", "cpr_top", "cpr_bottom"]]
+    trigger: Literal["CANDLE_CLOSE_BEYOND"]
+
+
 class TargetParams(_Strict):
-    policy: Literal["NEAREST_OF"]
+    # NEAREST_OF (rulebook <= 0.17): nearest level or 2R, room checks. FIXED_R (0.18): always r_multiple x risk.
+    policy: Literal["NEAREST_OF", "FIXED_R"]
     r_multiple: Decimal
     min_rr: Decimal
-    trailing_enabled: Literal[False]
+    trailing_enabled: bool
+    fixed_exit: bool = True  # False: the target is a reference only; exits are the trailing stop or square-off
+    trailing: TrailingParams | None = None
 
 
 class SharedParams(_Strict):

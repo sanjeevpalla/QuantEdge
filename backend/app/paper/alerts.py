@@ -26,7 +26,7 @@ MAX_ATTEMPTS = 5
 SETUP_APPROVED = "SETUP_APPROVED"
 PAPER_ENTRY = "PAPER_ENTRY"
 PAPER_EXIT = "PAPER_EXIT"
-DAILY_RISK_LOCK = "DAILY_RISK_LOCK"
+PAPER_TRAIL = "PAPER_TRAIL"
 DATA_DISCONNECT = "DATA_DISCONNECT"
 DATA_RECONNECTED = "DATA_RECONNECTED"
 PAPER_PAUSED = "PAPER_PAUSED"
@@ -52,6 +52,7 @@ def setup_message(sig, setup, decision, chain_fetched_at: datetime | None, flags
                      f"{leg.quote.contract.option_type}) @ {leg.fill}" for leg in setup.legs)
     q = decision.quantity
     max_profit = setup.max_profit_per_unit * q if setup.max_profit_per_unit is not None else None
+    loss_label = "Max loss" if setup.is_spread else "Loss at initial stop"
     versions = ", ".join(f"{k}@{v}" for k, v in sorted(sig.rule_versions.items()))
     lines = [
         PAPER_IDEA_LABEL,
@@ -61,12 +62,14 @@ def setup_message(sig, setup, decision, chain_fetched_at: datetime | None, flags
         f"{setup.structure.replace('_', ' ').title()} · expiry {setup.expiry}",
         legs,
         f"{'Credit' if setup.is_spread else 'Premium'} {setup.entry_premium} · {decision.lots} lot(s) = {q} units",
-        f"Max loss {inr(decision.risk_inr)} · max profit {inr(max_profit) if max_profit is not None else 'open'}"
+        f"{loss_label} {inr(decision.risk_inr)} · max profit {inr(max_profit) if max_profit is not None else 'open'}"
         f" · breakeven {setup.breakeven}",
-        f"Est. charges {inr(decision.charges_inr)} · daily risk left {inr(decision.remaining_daily_risk)}",
+        f"Est. charges {inr(decision.charges_inr)}"
+        + ("" if setup.is_spread else " · 2R is a reference; the stop trails behind pivots, exit on stop or "
+           "square-off"),
     ]
     if setup.stop_premium is not None:
-        lines.append(f"Option stop {setup.stop_premium}" + (f" · option target {setup.target_premium}"
+        lines.append(f"Option stop {setup.stop_premium}" + (f" · option premium at 2R {setup.target_premium}"
                                                             if setup.target_premium else ""))
     if flags:
         lines.append("Context: " + ", ".join(flags))

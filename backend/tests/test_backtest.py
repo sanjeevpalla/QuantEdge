@@ -50,7 +50,7 @@ def test_calendar_nearest_and_strike_window():
 
 # ---- simulator fixtures -------------------------------------------------------------------------------------
 P = SIM.SimParams(setup=SetupParams(min_volume=1, max_quote_age_seconds=10**9), option_modes=("BUY_OPTIONS",))
-LIMITS = RiskLimits.from_pcts(D(10_000_000), 0.5, 1.0, 2, 10)  # big capital so sizing does not block
+LIMITS = RiskLimits(max_trades=2, lots_per_trade=1)
 
 
 def timeline():
@@ -158,11 +158,10 @@ def test_two_trade_limit_across_the_day():
     assert risk.opened_trades == 2 and len(rejected) == 1 and "TRADE_LIMIT_REACHED" in rejected[0].reasons
 
 
-def test_one_lot_over_the_cap_is_rejected():
+def test_premium_over_capital_is_rejected():
     m, _ = market()
-    small = RiskLimits.from_pcts(D(100_000), 0.5, 1.0, 2, 10)
-    (res,), _ = SIM.simulate_day(DAY, [sig()], m, DayRisk(DAY, D(100_000)), small, P)
-    assert res.outcome == "REJECTED" and "RISK_OVER_TRADE_CAP" in res.reasons
+    (res,), _ = SIM.simulate_day(DAY, [sig()], m, DayRisk(DAY, D(1_000)), LIMITS, P)
+    assert res.outcome == "REJECTED" and "CAPITAL_EXCEEDED" in res.reasons
 
 
 def test_simulation_is_deterministic():
@@ -242,3 +241,91 @@ def test_rate_limited_reply_is_retried_then_returned():
     assert call_limited(lim, lambda: next(replies), waits=(0.0,)) == {"s": "ok", "candles": []}
     always = {"s": "error", "code": 429, "message": "x"}
     assert call_limited(lim, lambda: always, waits=(0.0, 0.0)) == always
+
+
+# ---- rulebook 0.18: pivot trailing stop, no fixed target exit ------------------------------------------------
+from app.risk.trailing import option_stop, trail_levels, trail_stop  # noqa: E402
+
+LEVELS = [D(25600), D(25680), D(25700), D(25740), D(25800)]  # S1, P, TC, R1, R2
+TRAIL = replace(P, trailing=True, use_target_exit=False)
+
+
+def test_trail_stop_steps_behind_crossed_pivots_and_never_loosens():
+    assert trail_stop("LONG", D(25710), D(25690), D(25720), LEVELS) == D(25690)  # nothing crossed
+    assert trail_stop("LONG", D(25710), D(25690), D(25745), LEVELS) == D(25700)  # over R1 -> TC
+    assert trail_stop("LONG", D(25710), D(25700), D(25805), LEVELS) == D(25740)  # over R2 -> R1
+    assert trail_stop("LONG", D(25710), D(25740), D(25745), LEVELS) == D(25740)  # never back
+    assert trail_stop("SHORT", D(25710), D(25730), D(25670), LEVELS) == D(25700)  # under P -> TC
+    assert trail_stop("SHORT", D(25710), D(25700), D(25590), LEVELS) == D(25680)  # under S1 -> P
+
+
+def test_trail_levels_from_pivots_and_cpr():
+    lv = trail_levels({"pp": D(25680), "r1": D(25740), "s1": D(25600)}, D(25700), D(25660), ["pp", "r1", "cpr_top"])
+    assert lv == [D(25680), D(25700), D(25740)]
+
+
+def test_option_stop_rises_with_the_spot_stop():
+    args = dict(strike=D(25700), call=True, expiry=EXP, iv=0.15, rate=0.065, now=ist(10, 0),
+                half_spread=D("0.5"), tick=D("0.05"))
+    assert option_stop(spot_stop=D(25740), **args) > option_stop(spot_stop=D(25700), **args)
+
+
+def _trail_market(overrides=None):
+    m, atm = market(overrides)
+    m.spot["NIFTY"] = [replace(b, close=D(25750), high=D(25750)) if b.ts == ist(9, 30) else b
+                       for b in m.spot["NIFTY"]]
+    m.trail_levels = {"NIFTY": LEVELS}
+    return m, atm
+
+
+def test_no_target_exit_and_stop_trails_after_a_close_beyond_r1():
+    m, _ = _trail_market({ist(9, 30): bar_with(high=1000)})  # would have hit the 2R premium
+    (res,), _ = run([sig()], m, p=TRAIL)
+    assert res.exit_reason == "SQUARE_OFF"
+    assert res.payload["trail"][0]["spot_stop"] == "25700"
+    assert D(res.payload["final_stop_premium"]) > D(res.payload["stop_premium"])
+
+
+def test_trailed_stop_is_hit_from_the_next_bar():
+    m, _ = _trail_market()
+    (first,), _ = run([sig()], m, p=TRAIL)
+    old, new = D(first.payload["stop_premium"]), D(first.payload["final_stop_premium"])
+    between = (old + new) / 2
+    m2, _ = _trail_market({ist(9, 40): bar_with(low=between)})
+    (res,), _ = run([sig()], m2, p=TRAIL)
+    assert res.exit_reason == "STOP" and res.exit_ts == ist(9, 40)
+    m3, _ = _trail_market({ist(9, 40): bar_with(low=between)})
+    (plain,), _ = run([sig()], m3, p=replace(TRAIL, trailing=False))
+    assert plain.exit_reason == "SQUARE_OFF"  # without trailing the original stop is never reached
+
+
+def test_spot_study_trailing_and_no_target():
+    bars = spot_bars()
+    bars = [replace(b, close=D(25750), high=D(25760)) if b.ts == ist(9, 30) else b for b in bars]
+    bars = [replace(b, low=D(25695)) if b.ts == ist(9, 45) else b for b in bars]
+    (res,) = SIM.simulate_spot_day(DAY, [sig()], {"NIFTY": bars}, 2, TRAIL, {"NIFTY": LEVELS})
+    assert res.exit_reason == "STOP" and res.net == D(25700) - D(25710)
+    assert res.payload["trail"][0]["spot_stop"] == "25700"
+    (plain,) = SIM.simulate_spot_day(DAY, [sig()], {"NIFTY": bars}, 2, replace(TRAIL, trailing=False))
+    assert plain.exit_reason == "SQUARE_OFF"  # 2R reached at 09:30 is not an exit
+
+
+def test_data_span_flags_a_request_past_the_stored_history():
+    from app.backtest.runner import data_span
+
+    # Recorded span (new runs): asked from 2025-01-01, data only from 2026-07-23.
+    cov = {"spot": {"days_with_candles": 102, "days_missing": [], "weekdays_requested": 512,
+                    "first_day": "2026-07-23", "last_day": "2026-12-18"}}
+    s = data_span(date(2025, 1, 1), date(2026, 12, 19), date(2026, 12, 21), ["NIFTY"], cov)
+    assert s["partial"] and s["data_from"] == "2026-07-23" and s["weekdays_without_data"] == 410
+    # Whole period held, Friday end, run on Sunday: not partial.
+    s = data_span(date(2026, 7, 23), date(2026, 12, 18), date(2026, 12, 20), ["NIFTY"], cov)
+    assert not s["partial"]
+    # Older runs: reconstructed from days_missing; a day missing for one index only still has data.
+    old = {"spot": {"days_with_candles": 2, "days_missing": ["NIFTY:2026-12-14", "BANKNIFTY:2026-12-14",
+                                                           "NIFTY:2026-12-15"]}}
+    s = data_span(date(2026, 12, 14), date(2026, 12, 16), date(2026, 12, 17), ["NIFTY", "BANKNIFTY"], old)
+    assert (s["data_from"], s["data_to"]) == ("2026-12-15", "2026-12-16")
+    # No data at all.
+    none = {"spot": {"days_with_candles": 0, "days_missing": ["NIFTY:2025-01-01"]}}
+    assert data_span(date(2025, 1, 1), date(2025, 1, 1), date(2026, 12, 21), ["NIFTY"], none)["partial"]

@@ -59,8 +59,6 @@ function RiskCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: SettingsO
   const capital = (data.config.capital as Num).initial_capital_inr;
   const fields: [string, string, number, number, number][] = [
     ["max_trades_per_day", "Trades per day (max 2)", 1, 2, 1],
-    ["max_risk_per_trade_pct", "Max loss per trade, % of capital (max 0.5)", 0.05, 0.5, 0.05],
-    ["max_daily_loss_pct", "Max loss per day, % of capital (max 1.0)", 0.05, 1, 0.05],
     ["slippage_gap_buffer_pct_of_stop", "Gap buffer, % of stop distance (min 20)", 20, 100, 5],
   ];
   const changed = fields.some(([k]) => form[k] !== risk[k]);
@@ -86,8 +84,8 @@ function RiskCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: SettingsO
         </label>
       ))}
       <p className="muted small">
-        = ₹{(capital * form.max_risk_per_trade_pct / 100).toLocaleString("en-IN")} per trade,
-        ₹{(capital * form.max_daily_loss_pct / 100).toLocaleString("en-IN")} per day
+        Always 1 lot per trade; no rupee loss cap per trade or per day. The lot must fit in the ₹{capital.toLocaleString("en-IN")} paper capital.
+        Target is a 2R reference; the stop trails behind crossed pivots.
       </p>
       {error && <p className="error">{error}</p>}
       <button disabled={!changed} onClick={() => void save()}>Save risk limits</button>
@@ -102,7 +100,7 @@ function CapitalCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: Settin
   useEffect(() => setValue(current), [current]);
 
   async function save() {
-    if (!window.confirm(`Change capital from ₹${current.toLocaleString("en-IN")} to ₹${value.toLocaleString("en-IN")}? Rupee risk limits scale with it.`)) return;
+    if (!window.confirm(`Change capital from ₹${current.toLocaleString("en-IN")} to ₹${value.toLocaleString("en-IN")}? One lot must fit in the capital.`)) return;
     try {
       onSaved(await api<SettingsOut>("/settings/capital", { method: "PUT", body: { values: { initial_capital_inr: value }, confirm: true } }));
       setError(null);

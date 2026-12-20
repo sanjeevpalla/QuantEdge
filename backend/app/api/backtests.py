@@ -9,7 +9,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import current_owner, get_db
-from app.backtest.runner import BacktestRequest
+from app.backtest.runner import BacktestRequest, data_span
+from app.core.clock import IST
 from app.db.models import AuditLog, BacktestRun, BacktestTrade
 
 router = APIRouter(prefix="/api/v1/backtests", tags=["backtests"])
@@ -17,11 +18,14 @@ router = APIRouter(prefix="/api/v1/backtests", tags=["backtests"])
 
 def _run_summary(r: BacktestRun) -> dict:
     o = (r.metrics or {}).get("overall", {})
+    ran_on = r.created_at.astimezone(IST).date() if r.created_at else r.end_date
+    span = data_span(r.start_date, r.end_date, ran_on, r.params.get("underlyings") or [], r.coverage)
     return {"id": str(r.id), "created_at": r.created_at.isoformat() if r.created_at else None, "status": r.status,
             "mode": r.mode, "start_date": r.start_date.isoformat(), "end_date": r.end_date.isoformat(),
             "underlyings": r.params.get("underlyings"), "capital_inr": r.params.get("capital_inr"),
             "trades": o.get("trades"), "net_pnl": o.get("net_pnl"), "error": r.error,
-            "finished_at": r.finished_at.isoformat() if r.finished_at else None}
+            "finished_at": r.finished_at.isoformat() if r.finished_at else None,
+            "data": span if r.status == "DONE" else None}
 
 
 @router.post("", status_code=status.HTTP_202_ACCEPTED)

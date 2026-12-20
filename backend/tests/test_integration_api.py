@@ -66,7 +66,7 @@ def test_wrong_password_rejected(client):
 def test_settings_versioning_and_audit(client):
     csrf = _login(client)
     s = client.get("/api/v1/settings").json()
-    assert s["version"] == 1 and s["risk_amounts_inr"]["max_risk_per_trade_inr"] == 500.0
+    assert s["version"] == 1 and s["config"]["risk"]["lots_per_trade"] == 1
 
     h = {"X-CSRF-Token": csrf}
     r = client.put("/api/v1/settings/risk", json={"values": {"max_trades_per_day": 1}}, headers=h)
@@ -243,7 +243,7 @@ def test_options_and_risk_pipeline(client):
     assert len(body["option_setups"]) == 2 and len(body["risk_events"]) == 2
     assert body["option_setups"][0]["per_lot"]["risk"]
     r = client.get("/api/v1/risk/status")
-    assert r.status_code == 200 and r.json()["per_trade_cap"] == "500.00"
+    assert r.status_code == 200 and r.json()["lots_per_trade"] == 1 and "per_trade_cap" not in r.json()
 
 
 def test_paper_trading_pipeline(client):
@@ -378,6 +378,75 @@ def test_paper_trading_pipeline(client):
     assert client.post(f"/api/v1/paper/positions/{pos_id}/close", headers=h).status_code == 409
 
 
+def test_paper_trailing_stop(client, monkeypatch):
+    """Rulebook §2.9.1: a close beyond R1 trails the stop to the level behind it; the repriced option stop is
+    then hit; no exit at the 2R premium (spec v1.8)."""
+    from datetime import UTC, date, datetime, timedelta
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from sqlalchemy import select
+
+    from app.context.bars import Bar
+    from app.db.models import Alert, DailyRiskState, PaperPosition, StrategySignal
+    from app.db.session import session_scope
+    from app.options.service import prepare_signal
+    from app.paper.service import monitor
+    from app.risk.engine import Health
+    from app.settings.service import update_section
+
+    now = datetime(2026, 12, 21, 4, 41, tzinfo=UTC)  # 10:11 IST
+    rows = []
+    for k in (25600, 25650, 25700, 25750, 25800):
+        for ot in ("CE", "PE"):
+            tv = 60 - 0.3 * abs(k - 25710)
+            price = (max(25710 - k, 0) if ot == "CE" else max(k - 25710, 0)) + tv
+            rows.append({"strike_price": k, "option_type": ot, "symbol": f"NSE:NIFTY26D22{k}{ot}",
+                         "bid": round(price, 1), "ask": round(price, 1) + 0.5, "ltp": price, "oi": 2_000_000,
+                         "volume": 5_000_000})
+    chain = {"s": "ok", "data": {"optionsChain": [{"strike_price": -1, "option_type": "", "ltp": 25710}, *rows]}}
+    sctx = SimpleNamespace(pivots={"daily": {"pp": Decimal(25680), "r1": Decimal(25740), "r2": Decimal(25800),
+                                             "s1": Decimal(25600)}},
+                           cpr_top=Decimal(25700), cpr_bottom=Decimal(25660))
+    candles = [Bar(now - timedelta(minutes=6), Decimal(25710), Decimal(25712), Decimal(25705), Decimal(25711)),
+               Bar(now - timedelta(minutes=1), Decimal(25711), Decimal(25752), Decimal(25710), Decimal(25750))]
+    monkeypatch.setattr("app.strategies.service.build_context", lambda db, und, d: (candles, sctx, []))
+
+    with session_scope() as db:
+        day = db.get(DailyRiskState, date(2026, 12, 21))
+        if day is not None:  # earlier tests used the day's two trades
+            day.opened_trades, day.locks = 0, []
+        update_section(db, "execution", {"paper_paused": False}, "test")
+        sig = StrategySignal(dedupe_key="test|NIFTY|S01@0.2.0|LONG|trail", trading_date=date(2026, 12, 21),
+                             underlying="NIFTY", strategy_id="S01", strategy_ids=["S01"],
+                             rule_versions={"S01": "0.2.0"}, status="CONFIRMED", direction="LONG",
+                             candle_ts=now - timedelta(minutes=6), candle_number=11, entry=Decimal("25710"),
+                             stop=Decimal("25690"), targets=[{"name": "2R", "price": "25750", "r_multiple": "2"}],
+                             reason_codes=[], flags=[], explanation="test", payload={}, mode="LIVE",
+                             research=False, context_version="1.1.0", settings_version=1)
+        db.add(sig)
+        db.flush()
+        d = prepare_signal(db, sig, lambda und, exp, n: chain, now=now, health=Health(True, True, True, True))
+        assert d[0].allowed and d[0].lots == 1, d[0].reasons
+        pos = db.scalar(select(PaperPosition).where(PaperPosition.signal_id == sig.id))
+        assert pos.payload["target_exit"] is False
+        leg, first_stop, target = pos.legs[0], Decimal(pos.stop_premium), Decimal(pos.target_premium)
+
+        def quotes(bid):
+            return lambda syms: {"s": "ok", "d": [{"n": leg["symbol"], "s": "ok",
+                                                   "v": {"bid": float(bid), "ask": float(bid + Decimal("0.5"))}}]}
+
+        # The candle that closed at 10:15 above R1 trails the stop to the CPR top (25700); 2R premium: no exit.
+        out = monitor(db, quotes(target + 5), now + timedelta(minutes=5))
+        assert str(pos.id) not in [c["id"] for c in out["closed"]]
+        assert pos.payload["spot_stop"] == "25700" and Decimal(pos.stop_premium) > first_stop
+        assert db.scalar(select(Alert).where(Alert.kind == "PAPER_TRAIL", Alert.payload["position_id"].astext
+                                             == str(pos.id))) is not None
+        between = (first_stop + Decimal(pos.stop_premium)) / 2
+        out = monitor(db, quotes(between.quantize(Decimal("0.05"))), now + timedelta(minutes=6))
+        assert {"id": str(pos.id), "reason": "STOP"} in out["closed"]
+
+
 def test_backtest_api_spot_study(client, monkeypatch):
     """POST validates and queues; the task runs a spot-only study over seeded candles (spec §12, §15)."""
     from app.worker import tasks
@@ -388,7 +457,7 @@ def test_backtest_api_spot_study(client, monkeypatch):
                                                   "underlyings": ["NIFTY"]}, headers=h)
     assert bad.status_code == 422
     over = client.post("/api/v1/backtests", json={"start_date": "2026-12-01", "end_date": "2026-12-18",
-                                                   "underlyings": ["NIFTY"], "max_risk_per_trade_pct": 50}, headers=h)
+                                                   "underlyings": ["NIFTY"], "max_trades_per_day": 5}, headers=h)
     assert over.status_code == 422  # above the spec ceiling
     r = client.post("/api/v1/backtests", json={"start_date": "2026-12-14", "end_date": "2026-12-18",
                                                 "underlyings": ["NIFTY"], "mode": "UNDERLYING_SIGNAL_BACKTEST"},

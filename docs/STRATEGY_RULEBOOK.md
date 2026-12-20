@@ -1,9 +1,9 @@
 # QuantEdge Strategy Rulebook
 
-**Rulebook version:** 0.17.0 (shared parameters and all strategies S01–S15 approved 2026-12-20; implementation notes §8 added)
+**Rulebook version:** 0.18.0 (shared parameters and all strategies S01–S15 approved 2026-12-20; implementation notes §8; 0.18.0: fixed 2R target and pivot trailing stop, §2.9, §2.9.1)
 **Date:** 2026-12-20
 **Source:** *Day Trading with Pivot Points & Price Action* (Vikram Prabhu, 2019), file `docs/Price Action Day Trading for Nifty & BankNifty.pdf`, 104 pages. Page numbers below are the book's printed page numbers, which equal the PDF page numbers.
-**Spec reference:** `INTRADAY_NIFTY_BANKNIFTY_OPTIONS_TRADING_PLATFORM_SPEC.md` v1.2, §4 and §9.
+**Spec reference:** `INTRADAY_NIFTY_BANKNIFTY_OPTIONS_TRADING_PLATFORM_SPEC.md` v1.8, §4, §9 and §10.5.
 
 > **Status: all 15 strategies (S01–S15) are `READY` (approved 2026-12-20).** All 15 are implemented (Phase 3, rule version 0.2.0) with passing fixtures; each starts disabled and is switched on in Settings (spec v1.4 §9.3). §8 records how the code reads the rules where the wording left a choice. Each one depended on at least one qualitative term ("big candle", "near", "room to move", "small consolidation") that this rulebook turns into a named parameter with a *proposed* default. Proposed defaults are not source rules. A strategy may be marked `READY` only after the user approves its parameters and its stop/target policy (spec §4.4, §4.5).
 >
@@ -196,7 +196,7 @@ Book-wide guidance, `SOURCE_EXPLICIT`:
 - Check reward vs risk before entry; take only trades with reward clearly larger than risk (p. 41).
 - Default target is the next pivot / support / resistance, or **2R**; trailing the stop on trend days is optional (p. 39, 42–43, 93).
 - Breakouts can run through pivots; only a (wide) CPR in the path is a reason to skip a breakout (p. 81).
-- When the stop is large, trade a smaller position (p. 82). **Platform rule:** the risk engine already sizes every trade to the ₹500 risk-to-stop cap (spec v1.2 §11.2), which implements this.
+- When the stop is large, trade a smaller position (p. 82). **Platform rule (spec v1.8):** every trade is one lot and there is no rupee cap; `stop.max_distance_pct` is the only limit on stop size.
 
 **Platform stop policy** — the book often lists several acceptable stops per strategy. Each strategy below lists its candidates in priority order. Approved resolution, `USER_APPROVED_PARAMETER` (2026-12-20):
 
@@ -205,9 +205,26 @@ Book-wide guidance, `SOURCE_EXPLICIT`:
 | `stop.policy` | `STRUCTURAL_FIRST`: use the first listed structural level that lies beyond the entry; fall back to the entry/setup candle extreme |
 | `stop.buffer_pct` | 0.03% of price beyond the chosen level |
 | `stop.max_distance_pct` | 0.60% of price; a wider stop rejects the setup (`STOP_TOO_WIDE`) |
-| `target.policy` | `NEAREST_OF(level_target, 2R)` — exit at whichever is reached first; `2R` if no level target lies beyond 1R |
-| `target.min_rr` | 1.5 — if the level target is closer than 1.5R and 2R is blocked by a major level, reject (`INSUFFICIENT_ROOM`) |
-| `trailing.enabled` | false |
+| `target.policy` | **`FIXED_R`** (owner decision 2026-12-20, v0.18.0): the target is always entry ± 2 × the stop distance. Levels neither set nor block it. *Was `NEAREST_OF(level_target, 2R)` up to v0.17.0.* |
+| `target.min_rr` | 1.5, unused under `FIXED_R` (`INSUFFICIENT_ROOM` was the rejection when room was short; it no longer occurs) |
+| `target.fixed_exit` | **false** (v0.18.0): 2R is a reference only; long options do not exit there |
+| `trailing.enabled` | **true** (v0.18.0); rule in §2.9.1. *Was false.* |
+
+**v0.18.0 supersedes the per-strategy target text below.** Each strategy's "Target" line, the S01 room filter, the S02 hand-over from S01 (which started on an S01 `INSUFFICIENT_ROOM`) and the CPR-in-path checks of S06/S13 describe v0.17.0. Under `FIXED_R` every confirmed signal's target is 2R, and none of those room checks rejects. The code keeps them for `NEAREST_OF` only.
+
+#### 2.9.1 Pivot trailing stop (v0.18.0, `USER_APPROVED_PARAMETER` 2026-12-20)
+
+The book allows trailing on trend days (p. 39, 42–43, 93–94). The platform rule:
+
+| Parameter | Approved value |
+|---|---|
+| `trailing.levels` | daily `pp`, `r1`, `r2`, `r3`, `s1`, `s2`, `s3`, `cpr_top`, `cpr_bottom` (sorted, duplicates removed) |
+| `trailing.trigger` | `CANDLE_CLOSE_BEYOND`: a final 5-minute spot candle closes beyond a level |
+
+- **Long:** take the highest level strictly between the entry and the candle close. If there is one, the stop moves to the next level below it. Close above R1 → stop to the level just below R1 (CPR top or P); close above R2 → stop to R1. When the crossed level is the lowest level, the stop stays.
+- **Short:** mirrored. Close below S1 → stop to the level just above S1; close below S2 → stop to S1.
+- The stop never moves back. Exit is on the trailed stop or at square-off; there is no fixed target exit.
+- The option stop follows the spot stop as spec v1.8 §10.5 describes. This applies to long options only; credit spreads close at square-off.
 
 The **option** stop is derived from the spot stop per spec §10.1 step 6 and §11.2. The book's delta rule of thumb (ATM ≈ half the spot stop, p. 100–101) is **not** used, because the spec forbids assuming premium moves by delta × spot move.
 
@@ -663,7 +680,7 @@ stop:
   max_distance_pct: 0.60
 target:
   candidates: [NEXT_PIVOT_OR_LEVEL, R_MULTIPLE_2]
-  policy: NEAREST_OF
+  policy: NEAREST_OF   # v0.17.0 example; shared.yaml now sets FIXED_R, fixed_exit false, trailing (§2.9.1)
   min_rr: 1.5
 cross_index: BLOCK_ON_OPPOSING_MAJOR_LEVEL
 allowed_sessions: [opening]

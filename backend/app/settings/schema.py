@@ -1,7 +1,8 @@
 """Validated application configuration (spec §21).
 
-Safety rule: the risk limits approved in the spec are ceilings. Settings may make them stricter, never looser,
-and the paper-only and no-naked-selling switches cannot be changed at all.
+Safety rule: the trade-count limit approved in the spec is a ceiling; settings may make it stricter, never looser.
+The paper-only and no-naked-selling switches cannot be changed at all. Spec v1.8 (owner decision 2026-12-20)
+removed the rupee loss caps per trade and per day: every trade is one lot.
 """
 
 import re
@@ -10,8 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 SPEC_MAX_TRADES_PER_DAY = 2
-SPEC_MAX_RISK_PER_TRADE_PCT = 0.50
-SPEC_MAX_DAILY_LOSS_PCT = 1.00
+RETIRED_RISK_KEYS = ("max_risk_per_trade_pct", "max_daily_loss_pct")  # spec v1.8; dropped from stored versions
 SPEC_MIN_GAP_BUFFER_PCT = 20
 
 
@@ -31,8 +31,7 @@ class CapitalSection(_Strict):
 
 class RiskSection(_Strict):
     max_trades_per_day: int = Field(SPEC_MAX_TRADES_PER_DAY, ge=1, le=SPEC_MAX_TRADES_PER_DAY)
-    max_risk_per_trade_pct: float = Field(SPEC_MAX_RISK_PER_TRADE_PCT, gt=0, le=SPEC_MAX_RISK_PER_TRADE_PCT)
-    max_daily_loss_pct: float = Field(SPEC_MAX_DAILY_LOSS_PCT, gt=0, le=SPEC_MAX_DAILY_LOSS_PCT)
+    lots_per_trade: Literal[1] = 1  # spec v1.8: always one lot, no rupee loss cap
     include_unrealized_pnl: Literal[True] = True
     include_estimated_charges: Literal[True] = True
     allow_scale_in: Literal[False] = False
@@ -43,11 +42,12 @@ class RiskSection(_Strict):
     credit_spread_risk_model: Literal["WIDTH_BASED"] = "WIDTH_BASED"
     check_capital_deployed: Literal[True] = True
 
-    @model_validator(mode="after")
-    def _daily_at_least_one_trade(self) -> "RiskSection":
-        if self.max_daily_loss_pct < self.max_risk_per_trade_pct:
-            raise ValueError("max_daily_loss_pct must be at least max_risk_per_trade_pct")
-        return self
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired(cls, v):
+        if isinstance(v, dict):
+            v = {k: x for k, x in v.items() if k not in RETIRED_RISK_KEYS}
+        return v
 
 
 class MarketSection(_Strict):
@@ -201,11 +201,6 @@ class AppConfig(_Strict):
     data: DataSection = Field(default_factory=DataSection)
     context: ContextSection = Field(default_factory=ContextSection)
     strategies: StrategiesSection = Field(default_factory=StrategiesSection)
-
-    def risk_amounts_inr(self) -> dict[str, float]:
-        cap = self.capital.initial_capital_inr
-        return {"max_risk_per_trade_inr": round(cap * self.risk.max_risk_per_trade_pct / 100, 2),
-                "max_daily_loss_inr": round(cap * self.risk.max_daily_loss_pct / 100, 2)}
 
 
 EDITABLE_SECTIONS = {"capital", "risk", "market", "options", "alerts", "execution", "data", "context", "strategies"}

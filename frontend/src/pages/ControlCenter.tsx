@@ -58,8 +58,8 @@ function RiskStateCard() {
         <dl>
           <dt>Trading date</dt><dd>{data.trading_date}</dd>
           <dt>Trades opened</dt><dd>{data.opened_trades} of {data.max_trades}</dd>
-          <dt>Cap per trade</dt><dd>₹{data.per_trade_cap}</dd>
-          <dt>Budget left today</dt><dd>₹{data.remaining_daily_risk} of ₹{data.daily_loss_limit}</dd>
+          <dt>Size</dt><dd>{data.lots_per_trade} lot per trade</dd>
+          <dt>Capital in use</dt><dd>₹{data.capital_in_use}</dd>
           <dt>Net P&amp;L today</dt><dd>₹{data.daily_net_pnl}</dd>
           {data.data_guard_reasons.length > 0 && (<><dt>Data guard</dt><dd className="small">{data.data_guard_reasons.join(", ").replaceAll("_", " ").toLowerCase()}</dd></>)}
         </dl>
@@ -130,8 +130,8 @@ export function ControlCenter() {
             <dl>
               <dt>Capital</dt><dd>{inr(capital.initial_capital_inr)}</dd>
               <dt>Trades per day</dt><dd>{risk.max_trades_per_day}</dd>
-              <dt>Max loss per trade</dt><dd>{inr(settings.data.risk_amounts_inr.max_risk_per_trade_inr)} ({risk.max_risk_per_trade_pct}%)</dd>
-              <dt>Max loss per day</dt><dd>{inr(settings.data.risk_amounts_inr.max_daily_loss_inr)} ({risk.max_daily_loss_pct}%)</dd>
+              <dt>Size</dt><dd>{risk.lots_per_trade ?? 1} lot per trade</dd>
+              <dt>Reward : risk</dt><dd>1 : 2 reference; stop trails behind pivots</dd>
             </dl>
           )}
         </section>

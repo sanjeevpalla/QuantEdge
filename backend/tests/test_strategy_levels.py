@@ -45,7 +45,7 @@ def test_virgin_cpr_bearish_pin_from_below(strategies):
     evs = run(strategies, "S06", bars([*RALLY, BEAR_PIN_AT_ZONE]), ctx(virgin_cprs=(VZ,), other=SHORT_OTHER))
     ev = only_trigger(evs)
     assert ev.status == Status.CONFIRMED and ev.direction == Direction.SHORT and "A_CONFIRMATION" in ev.flags
-    assert ev.details["zone_age_days"] == 3 and ev.targets[0].name == "pdh"
+    assert ev.details["zone_age_days"] == 3 and ev.targets[0].name == "2R"  # FIXED_R
 
 
 def test_virgin_cpr_blocked_after_midday(strategies):
@@ -148,7 +148,9 @@ def test_gap_down_rejection_base_flag_and_stop_too_wide(strategies):
 def test_gap_down_rejection_previous_day_cpr_too_close(strategies):
     from app.strategies.context import Zone
     c = gdr_ctx(previous_day_cpr=Zone("previous_day_cpr", D(20140), D(20100), D(20120)))
-    assert INSUFFICIENT_ROOM in only_trigger(run(strategies, "S10", bars([*FILL, MARUBOZU]), c)).reason_codes
+    ev = only_trigger(run(strategies, "S10", bars([*FILL, MARUBOZU]), c))
+    # Rulebook 0.18 FIXED_R: a close level no longer blocks the trade; the target is always 2R.
+    assert INSUFFICIENT_ROOM not in ev.reason_codes and ev.targets[0].name == "2R"
 
 
 # ---- S13 CPRBO (CPR 19880-19920) ------------------------------------------------------------------------------
@@ -161,7 +163,7 @@ BREAKDOWN = (19890, 19892, 19860, 19865)
 def test_cprbo_breakdown_with_consolidation(strategies):
     ev = only_trigger(run(strategies, "S13", bars([*INTO_CPR, BREAKDOWN]), ctx(other=SHORT_OTHER)))
     assert ev.status == Status.CONFIRMED and ev.direction == Direction.SHORT
-    assert "CONSOLIDATION" in ev.flags and ev.stop_basis == "CPR_TOP" and ev.targets[0].name == "daily_s1"
+    assert "CONSOLIDATION" in ev.flags and ev.stop_basis == "CPR_TOP" and ev.targets[0].name == "2R"  # FIXED_R
 
 
 def test_cprbo_without_consolidation(strategies):
@@ -270,7 +272,7 @@ def test_m_pattern_spacing_session_and_stop(strategies):
 
 def test_m_pattern_room(strategies):
     ev = only_trigger(run(strategies, "S11", bars([*M_UP, M_PIN]), ctx(pdh=20040, pdl=19600, other=SHORT_OTHER)))
-    assert INSUFFICIENT_ROOM in ev.reason_codes
+    assert INSUFFICIENT_ROOM not in ev.reason_codes and ev.targets[0].name == "2R"  # rulebook 0.18 FIXED_R
 
 
 W_CTX = dict(pdh=20400, pdl=20200, cpr_bottom=20500, cpr_top=20540, cpr_pivot=20520,

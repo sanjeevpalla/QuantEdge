@@ -117,9 +117,7 @@ def day_risk(db: Session, d: date, config: AppConfig) -> DayRisk:
 
 
 def limits_for(day: DayRisk, config: AppConfig) -> RiskLimits:
-    r = config.risk
-    return RiskLimits.from_pcts(day.start_capital, r.max_risk_per_trade_pct, r.max_daily_loss_pct,
-                                r.max_trades_per_day, config.options.max_lots)
+    return RiskLimits(max_trades=config.risk.max_trades_per_day, lots_per_trade=config.risk.lots_per_trade)
 
 
 def current_health(db: Session, now: datetime) -> Health:
@@ -206,7 +204,7 @@ def prepare_signal(db: Session, sig: StrategySignal, fetcher: ChainFetcher | Non
         db.flush()
         ev = RiskEvent(trading_date=d, signal_id=sig.id, option_setup_id=row.id, allowed=dec.allowed,
                        lots=dec.lots, risk_inr=dec.risk_inr, state=dec.state.value, reasons=list(dec.reasons),
-                       remaining_daily_risk=dec.remaining_daily_risk, per_trade_cap=dec.per_trade_cap,
+                       remaining_daily_risk=None, per_trade_cap=None,
                        details=dec.as_dict() | {"settings_version": version, "structure": st.structure})
         db.add(ev)
         if dec.allowed and not selected:
@@ -242,10 +240,10 @@ def risk_status(db: Session, now: datetime | None = None) -> dict:
     return {
         "trading_date": d.isoformat(), "state": state.value,
         "data_guard_reasons": health.reasons() if state == RiskState.DATA_GUARD else [],
-        "start_capital": str(day.start_capital), "per_trade_cap": str(limits.per_trade_cap),
-        "daily_loss_limit": str(limits.daily_loss_limit), "max_trades": limits.max_trades,
+        "start_capital": str(day.start_capital), "lots_per_trade": limits.lots_per_trade,
+        "max_trades": limits.max_trades,
         "opened_trades": day.opened_trades, "daily_net_pnl": str(day.daily_net_pnl),
-        "open_risk": str(day.open_risk), "remaining_daily_risk": str(day.remaining_daily_risk(limits)),
+        "open_risk": str(day.open_risk), "capital_in_use": str(day.capital_in_use),
         "locks": sorted(day.with_locks(limits).locked), "manual_pause": day.manual_pause,
         "health": {"feed_ok": health.feed_ok, "broker_ok": health.broker_ok, "master_ok": health.master_ok,
                    "market_open": health.market_open},

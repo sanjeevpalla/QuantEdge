@@ -16,7 +16,6 @@ router = APIRouter(prefix="/api/v1", tags=["settings"])
 class SettingsOut(BaseModel):
     version: int
     config: dict[str, Any]
-    risk_amounts_inr: dict[str, float]
 
 
 class SectionUpdate(BaseModel):
@@ -25,8 +24,7 @@ class SectionUpdate(BaseModel):
 
 
 def _out(version: int, config) -> SettingsOut:
-    return SettingsOut(version=version, config=config.model_dump(mode="json"),
-                       risk_amounts_inr=config.risk_amounts_inr())
+    return SettingsOut(version=version, config=config.model_dump(mode="json"))
 
 
 @router.get("/settings", response_model=SettingsOut)

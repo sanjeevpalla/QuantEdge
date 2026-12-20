@@ -301,8 +301,9 @@ class RiskEvent(Base):
     risk_inr: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
     state: Mapped[str] = mapped_column(String(24))
     reasons: Mapped[list[str]] = mapped_column(JSONB, default=list)
-    remaining_daily_risk: Mapped[Decimal] = mapped_column(Numeric(14, 2))
-    per_trade_cap: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    # Retired in spec v1.8 (no rupee caps); kept for decisions recorded before the change.
+    remaining_daily_risk: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    per_trade_cap: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
     details: Mapped[dict] = mapped_column(JSONB)
 
 
