@@ -233,3 +233,82 @@ def reconcile_single_source(db: Session, instrument_id, day: date, status: str |
 
 def contract_for(und: str, expiry: date, strike: Decimal, ot: str, symbol: str) -> ContractInfo | None:
     return contract_info(und, expiry, strike, ot, symbol)
+
+
+def spot_ranges(db: Session, und: str, start: date, end: date) -> dict[date, tuple[Decimal, Decimal]]:
+    """Each stored trading day's index low and high (5-minute candles)."""
+    from sqlalchemy import func
+
+    from app.market_data.candles_repo import INDEX_KEYS
+
+    inst = db.scalars(select(Instrument).where(Instrument.contract_key == INDEX_KEYS[und])).first()
+    if inst is None:
+        return {}
+    rows = db.execute(
+        select(Candle.trading_date, func.min(Candle.low), func.max(Candle.high))
+        .where(Candle.instrument_id == inst.id, Candle.timeframe == "5m", Candle.trading_date >= start,
+               Candle.trading_date <= end)
+        .group_by(Candle.trading_date)
+    ).all()
+    return {d: (Decimal(lo), Decimal(hi)) for d, lo, hi in rows}
+
+
+def backfill_options(
+    db: Session,
+    client: FyersHistoryClient,
+    und: str,
+    start: date,
+    end: date,
+    today: date,
+    expiries_ahead: int = 2,
+    each_side: int = 10,
+    log=print,
+) -> dict:
+    """Bulk download of option candles for backtests (spec §16.1): for every day with stored index candles, the
+    `expiries_ahead` nearest listed expiries and, for each, the CE and PE strikes from `each_side` below the day's
+    low to `each_side` above its high. Each contract is fetched once over the span of days it is needed
+    (coverage-aware, so nothing stored is requested again). Lot sizes are not needed to store candles; backtests
+    still reject contracts whose lot size the reference table does not cover."""
+    from app.backtest.contracts import window
+    from app.broker.fyers.symbols import contract_key
+
+    days = spot_ranges(db, und, start, end)
+    if not days:
+        return {"underlying": und, "error": "no index candles in range: run backfill first"}
+    cal = calendar(db, client, und, min(days), max(days), today)
+    db.commit()
+    need: dict[tuple[date, Decimal, str, str], set[date]] = {}
+    no_list: set[date] = set()
+    for d in sorted(days):
+        lo, hi = days[d]
+        # Days before the provider's calendar starts would map to a far-off expiry: skip anything > 70 days out.
+        for e in [x for x in cal.expiries if d <= x <= d + timedelta(days=70)][:expiries_ahead]:
+            syms = contract_symbols(db, client, und, e, e in cal.monthly, today)
+            if not syms:
+                no_list.add(e)
+                continue
+            for ot in ("CE", "PE"):
+                strikes = sorted(k for (k, t) in syms if t == ot)
+                picked = set(window(strikes, lo, each_side)) | set(window(strikes, hi, each_side))
+                picked |= {k for k in strikes if lo <= k <= hi}
+                for k in picked:
+                    need.setdefault((e, k, ot, syms[(k, ot)]), set()).add(d)
+    db.commit()
+    log(f"{und}: {len(days)} index days, {len(need)} contracts to cover, {len(no_list)} expiries without a list")
+    stats = {"contracts": len(need), "requests": 0, "statuses": {}, "errors": 0, "expiries_without_list": len(no_list)}
+    raw = get_settings().raw_archive_dir
+    for i, ((e, k, ot, sym), ds) in enumerate(sorted(need.items())):
+        spec = InstrumentSpec(contract_key("NSE", und, "OPT", e, k, ot), "NSE", und, "OPT", sym, None, 0,
+                              Decimal("0.05"), e, k, ot)
+        inst = get_or_create(db, spec)
+        fetch = client.get_contract_history if e < today else client.get_history
+        r = ingest_range(db, fetch, PROVIDER, inst.id, sym, "5m", min(ds), min(max(ds), e), raw)
+        stats["requests"] += r.requests_made
+        stats["errors"] += 1 if r.error else 0
+        for st in r.statuses.values():
+            stats["statuses"][st] = stats["statuses"].get(st, 0) + 1
+        if i % 50 == 49:
+            db.commit()
+            log(f"  {i + 1}/{len(need)} contracts, {stats['requests']} requests, expiry {e}")
+    db.commit()
+    return {"underlying": und} | stats

@@ -10,12 +10,24 @@
 # old lot while weeklies had moved on). `lot_size: null` marks an expiry whose lot the sources leave unclear: the
 # backtest rejects it (LOT_SIZE_UNKNOWN) rather than guess. Lots before the first entry are unknown.
 NIFTY:
-  - from_expiry: 2024-12-05   # earliest expiry covered here; 25 is the "present lot" of FAOP64625
+  - from_expiry: 2018-10-25   # earliest expiry in the FYERS expiry calendar; lot 75 since the 2015 revision
+    lot_size: 75
+    source: >-
+      NIFTY lot raised 25 -> 75 for contracts from 28 Aug 2015, all contracts on 75 after the Oct 2015 expiry
+      (Business Standard, 8 Aug 2015). 75 is the "existing lot" of NSE circular FAOP47854 (Apr 2021).
+  - from_expiry: 2021-07-29   # first monthly with the revised lot; weeklies of July 2021 kept 75
+    lot_size: 50
+    source: >-
+      NSE circular FAOP47854 (Apr 2021): NIFTY 75 -> 50 for monthly contracts from July 2021 and weekly contracts
+      from August 2021; May/June 2021 monthlies and the weeklies of May-July 2021 keep 75 (Angel One notice of
+      19 Apr 2021; Zerodha bulletin 291849).
+  - from_expiry: 2024-05-02   # first weekly with the revised lot; the 2024-04-25 monthly kept 50
     lot_size: 25
     source: >-
-      NSE circular NSE/FAOP/64625 (Oct 2024, nsearchives.nseindia.com/content/circulars/FAOP64625.pdf): present
-      lot 25, kept by existing contracts. Last weekly with the old lot 2024-12-19, last monthly 2025-01-30
-      (Zerodha bulletin 393605, FYERS notice of 21 Oct 2024).
+      NSE circular NSE/FAOP/61415 (2 Apr 2024): NIFTY 50 -> 25 from 26 Apr 2024; first weekly with the new lot
+      2024-05-02, first monthly 2024-05-30; the April 2024 monthly keeps 50 (Zerodha bulletin 375282, Kotak Neo
+      bulletin). Present lot 25 is confirmed by NSE/FAOP/64625; last weekly on 25: 2024-12-19, last monthly
+      2025-01-30 (Zerodha bulletin 393605).
   - from_expiry: 2025-01-02   # first weekly expiry with the revised lot
     lot_size: 75
     source: >-

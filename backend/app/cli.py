@@ -95,8 +95,28 @@ def cmd_backfill(args: argparse.Namespace) -> None:
         client = history_client(db, settings)
         if client is None:
             sys.exit("No active FYERS token. Connect FYERS from the dashboard Settings page first.")
-        for r in backfill_spot(db, client, settings, end - timedelta(days=args.days), end, args.underlying):
+        start = date.fromisoformat(args.start) if args.start else end - timedelta(days=args.days)
+        for r in backfill_spot(db, client, settings, start, end, args.underlying):
             print(json.dumps(r))
+
+
+def cmd_options_backfill(args: argparse.Namespace) -> None:
+    from datetime import timedelta
+
+    from app.backtest.data import backfill_options
+    from app.db.session import session_scope
+    from app.market_data.backfill import history_client
+
+    today = now_utc().astimezone(IST).date()
+    end = date.fromisoformat(args.end) if args.end else today - timedelta(days=1)
+    with session_scope() as db:
+        client = history_client(db, get_settings())
+        if client is None:
+            sys.exit("No active FYERS token. Connect FYERS from the dashboard Settings page first.")
+        for und in args.underlying:
+            r = backfill_options(db, client, und, date.fromisoformat(args.start), end, today, args.expiries,
+                                 args.strikes, log=lambda m: print(m, flush=True))
+            print(json.dumps(r, default=str), flush=True)
 
 
 def cmd_context(args: argparse.Namespace) -> None:
@@ -243,6 +263,14 @@ def main(argv: list[str] | None = None) -> None:
     t.set_defaults(func=cmd_token)
     b = sub.add_parser("backfill", help="backfill 5m spot history from FYERS (coverage-aware)")
     b.add_argument("--days", type=int, default=150, help="calendar days back from yesterday")
+    b.add_argument("--start", help="first date (YYYY-MM-DD); overrides --days")
+    ob = sub.add_parser("options-backfill", help="bulk download option candles for backtests (coverage-aware)")
+    ob.add_argument("--underlying", nargs="+", default=["NIFTY"], choices=["NIFTY", "BANKNIFTY"])
+    ob.add_argument("--start", required=True)
+    ob.add_argument("--end", help="default: yesterday")
+    ob.add_argument("--expiries", type=int, default=2, help="nearest listed expiries per day")
+    ob.add_argument("--strikes", type=int, default=10, help="strikes beyond the day's low and high, each side")
+    ob.set_defaults(func=cmd_options_backfill)
     b.add_argument("--underlying", nargs="+", default=["NIFTY", "BANKNIFTY"])
     b.set_defaults(func=cmd_backfill)
     c = sub.add_parser("context", help="build and store the market context for a date")
