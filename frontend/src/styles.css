@@ -247,3 +247,5 @@ tr.clickable:hover td { background: #f5f7fa; }
 .sb-preview { position: sticky; top: 1rem; }
 .sb-preview h2 { font-size: 1rem; margin: 0 0 .3rem; }
 @media (max-width: 1100px) { .sb-body { grid-template-columns: 1fr; } .sb-preview { position: static; } }
+.sb-choice { display: flex; flex-direction: column; gap: .35rem; margin-bottom: .7rem; }
+.sb-choice label { margin: 0; font-size: .9rem; }

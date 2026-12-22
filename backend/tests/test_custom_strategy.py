@@ -116,3 +116,17 @@ def test_indicators_match_known_values():
     xs = [Decimal(x) for x in range(1, 11)]
     assert _ema(xs, 3)[2] == 2 and _ema(xs, 3)[3] == 3  # SMA seed 2, then (4 + 2) / 2
     assert _rsi(xs, 3)[3] == 100  # only gains
+
+
+def test_option_plan_validation_and_text():
+    from app.strategies.custom import option_text
+
+    plan = {"modes": ["BUY_OPTIONS", "DEFINED_RISK_SELLING"], "strike_selection": "ITM1", "min_days_to_expiry": 2}
+    d = Definition.model_validate({**BREAK_PDH, "options": plan})
+    assert option_text(d.options, "LONG") == \
+        "buy ITM1 call, else bull put spread (short ATM, 1 strike wide); expiry at least 2 days away"
+    assert option_text(None, "LONG") == "Settings defaults"
+    with pytest.raises(ValidationError):
+        Definition.model_validate({**BREAK_PDH, "options": {"modes": ["BUY_OPTIONS", "BUY_OPTIONS"]}})
+    with pytest.raises(ValidationError):
+        Definition.model_validate({**BREAK_PDH, "options": {"modes": []}})

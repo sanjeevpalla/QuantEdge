@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
-  api, ApiError, type BuilderCatalog, type Condition, type CustomStrategyOut, type Operand, type PreviewOut,
-  type StrategyDefinition,
+  api, ApiError, type BuilderCatalog, type Condition, type CustomStrategyOut, type Operand, type OptionMode,
+  type OptionPlan, type PreviewOut, type SettingsOut, type StrategyDefinition,
 } from "../lib/api";
 import { useApi } from "../lib/useApi";
 
@@ -142,6 +142,101 @@ function ConditionRow({ c, i, cat, onChange, onRemove, canRemove }: {
   );
 }
 
+const ORDERS: { label: string; modes: OptionMode[] }[] = [
+  { label: "Buy an option", modes: ["BUY_OPTIONS"] },
+  { label: "Sell a credit spread", modes: ["DEFINED_RISK_SELLING"] },
+  { label: "Buy an option; if not tradable, sell a credit spread", modes: ["BUY_OPTIONS", "DEFINED_RISK_SELLING"] },
+  { label: "Sell a credit spread; if not tradable, buy an option", modes: ["DEFINED_RISK_SELLING", "BUY_OPTIONS"] },
+];
+
+function planFromSettings(o: Record<string, unknown> | undefined): OptionPlan {
+  return {
+    modes: ((o?.modes as OptionMode[]) ?? ["BUY_OPTIONS"]).slice(),
+    strike_selection: (o?.default_strike_selection as OptionPlan["strike_selection"]) ?? "ATM",
+    spread_short_strike: (o?.spread_short_strike as OptionPlan["spread_short_strike"]) ?? "ATM",
+    spread_width_strikes: Number(o?.spread_width_strikes ?? 1),
+    min_days_to_expiry: Number(o?.min_days_to_expiry ?? 0),
+  };
+}
+
+function describePlan(p: OptionPlan, long: boolean): string {
+  const leg = (m: OptionMode) => m === "BUY_OPTIONS"
+    ? `buy ${p.strike_selection} ${long ? "call (CE)" : "put (PE)"}`
+    : `${long ? "bull put" : "bear call"} spread, short ${p.spread_short_strike}, ${p.spread_width_strikes} strike${p.spread_width_strikes > 1 ? "s" : ""} wide`;
+  const exp = p.min_days_to_expiry === 0 ? "nearest expiry" : `expiry ≥ ${p.min_days_to_expiry} day${p.min_days_to_expiry > 1 ? "s" : ""} away`;
+  return `${p.modes.map(leg).join("; else ")} · ${exp}`;
+}
+
+function OptionTrade({ def, set, settingsPlan }: {
+  def: StrategyDefinition; set: (patch: Partial<StrategyDefinition>) => void; settingsPlan: OptionPlan;
+}) {
+  const long = def.direction === "LONG";
+  const own = def.options ?? null;
+  const p = own ?? settingsPlan;
+  const upd = (patch: Partial<OptionPlan>) => set({ options: { ...p, ...patch } });
+  const order = ORDERS.findIndex((o) => o.modes.join() === p.modes.join());
+  const buys = p.modes.includes("BUY_OPTIONS");
+  const sells = p.modes.includes("DEFINED_RISK_SELLING");
+  const side = long ? "call (CE)" : "put (PE)";
+  return (
+    <section className="card">
+      <h2>Option trade</h2>
+      <div className="sb-choice">
+        <label className="check"><input type="radio" checked={!own} onChange={() => set({ options: null })} />
+          Use the Settings defaults <span className="muted small">({describePlan(settingsPlan, long)})</span></label>
+        <label className="check"><input type="radio" checked={!!own} onChange={() => set({ options: { ...settingsPlan } })} />
+          This strategy's own option trade</label>
+      </div>
+      {own && (
+        <>
+          <div className="sb-row">
+            <label>Trade
+              <select value={order < 0 ? 0 : order} onChange={(e) => upd({ modes: ORDERS[Number(e.target.value)].modes })}>
+                {ORDERS.map((o, i) => <option key={o.label} value={i}>{o.label}</option>)}
+              </select>
+            </label>
+            {buys && (
+              <label>Option to buy
+                <select value={p.strike_selection} onChange={(e) => upd({ strike_selection: e.target.value as OptionPlan["strike_selection"] })}>
+                  <option value="ATM">At the money {side}</option>
+                  <option value="ITM1">One strike in the money {side}</option>
+                  <option value="OTM1">One strike out of the money {side}</option>
+                </select>
+              </label>
+            )}
+            {sells && (
+              <>
+                <label>Spread short strike
+                  <select value={p.spread_short_strike} onChange={(e) => upd({ spread_short_strike: e.target.value as OptionPlan["spread_short_strike"] })}>
+                    <option value="ATM">At the money</option>
+                    <option value="OTM1">One strike out of the money</option>
+                  </select>
+                </label>
+                <label>Spread width
+                  <select value={p.spread_width_strikes} onChange={(e) => upd({ spread_width_strikes: Number(e.target.value) })}>
+                    {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => <option key={n} value={n}>{n} strike{n > 1 ? "s" : ""}</option>)}
+                  </select>
+                </label>
+              </>
+            )}
+            <label>Expiry
+              <select value={p.min_days_to_expiry} onChange={(e) => upd({ min_days_to_expiry: Number(e.target.value) })}>
+                <option value={0}>Nearest (incl. expiry day)</option>
+                {[1, 2, 3, 4, 5, 6, 7].map((n) => <option key={n} value={n}>At least {n} day{n > 1 ? "s" : ""} away</option>)}
+              </select>
+            </label>
+          </div>
+          <p className="small"><b>{long ? "Bullish" : "Bearish"} signal →</b> {describePlan(p, long)}</p>
+        </>
+      )}
+      <p className="muted small">
+        Liquidity, spread, open-interest and premium limits, one lot per trade and the daily trade limit still come from Settings.
+        Spreads are always hedged (no naked selling). A strategy's own option trade also applies in Backtest, ahead of the run's option choices.
+      </p>
+    </section>
+  );
+}
+
 function Preview({ def }: { def: StrategyDefinition }) {
   const [und, setUnd] = useState<"NIFTY" | "BANKNIFTY">("NIFTY");
   const [day, setDay] = useState(istToday());
@@ -199,6 +294,8 @@ export function StrategyBuilder() {
   const editing = Boolean(id);
   const nav = useNavigate();
   const cat = useApi<BuilderCatalog>("/custom-strategies/catalog");
+  const settings = useApi<SettingsOut>("/settings");
+  const settingsPlan = planFromSettings(settings.data?.config.options as Record<string, unknown> | undefined);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [def, setDef] = useState<StrategyDefinition>(BLANK);
@@ -211,7 +308,7 @@ export function StrategyBuilder() {
     api<CustomStrategyOut>(`/custom-strategies/${id}`).then((s) => {
       setName(s.name); setDescription(s.description);
       const d = s.definition;
-      setDef({ ...BLANK, ...d, window: { start: d.window.start.slice(0, 5), end: d.window.end.slice(0, 5) } });
+      setDef({ ...BLANK, ...d, options: d.options ?? null, window: { start: d.window.start.slice(0, 5), end: d.window.end.slice(0, 5) } });
       setLoaded(true);
     }).catch((e) => setError(errorText(e)));
   }, [id]);
@@ -348,6 +445,8 @@ export function StrategyBuilder() {
                 2R reference, with the stop trailing behind each pivot a candle closes beyond, square-off at the end of the day.
               </p>
             </section>
+
+            <OptionTrade def={def} set={set} settingsPlan={settingsPlan} />
           </div>
           <Preview def={def} />
         </div>

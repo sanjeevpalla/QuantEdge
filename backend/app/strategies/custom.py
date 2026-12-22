@@ -179,6 +179,30 @@ class StopRule(_Strict):
         return self
 
 
+class OptionPlan(_Strict):
+    """The strategy's own option trade (replaces Settings -> options for its signals). `modes` is the order in
+    which structures are tried; the first one the risk engine allows is taken (spec §10.3)."""
+
+    modes: list[Literal["BUY_OPTIONS", "DEFINED_RISK_SELLING"]] = Field(min_length=1, max_length=2)
+    strike_selection: Literal["ATM", "ITM1", "OTM1"] = "ATM"  # long options
+    spread_short_strike: Literal["ATM", "OTM1"] = "ATM"  # credit spreads
+    spread_width_strikes: int = Field(1, ge=1, le=10)
+    min_days_to_expiry: int = Field(0, ge=0, le=7)  # 0 = nearest listed expiry, including expiry day
+
+    @field_validator("modes")
+    @classmethod
+    def _unique(cls, v: list[str]) -> list[str]:
+        if len(set(v)) != len(v):
+            raise ValueError("each option mode once")
+        return v
+
+    def settings_fields(self) -> dict:
+        """The Settings -> options fields this plan replaces."""
+        return {"modes": list(self.modes), "default_strike_selection": self.strike_selection,
+                "spread_short_strike": self.spread_short_strike, "spread_width_strikes": self.spread_width_strikes,
+                "min_days_to_expiry": self.min_days_to_expiry}
+
+
 class Definition(_Strict):
     direction: Literal["LONG", "SHORT"]
     conditions: list[Condition] = Field(min_length=1, max_length=MAX_CONDITIONS)
@@ -186,6 +210,7 @@ class Definition(_Strict):
     max_signals_per_day: int = Field(1, ge=1, le=5)
     stop: StopRule = StopRule()
     cross_index: Literal["OFF", "BLOCK_ON_OPPOSING_MAJOR_LEVEL", "CONFIRM", "NEUTRAL_ALLOWED"] = "OFF"
+    options: OptionPlan | None = None  # None: the Settings -> options defaults
 
 
 class Meta(_Strict):
@@ -477,6 +502,31 @@ def stop_text(s: StopRule, direction: str) -> str:
     if s.type == "percent":
         return f"{s.value.normalize():f}% {beyond} entry"
     return f"{s.value.normalize():f} points {beyond} entry"
+
+
+MODE_TEXT = {"BUY_OPTIONS": "long option", "DEFINED_RISK_SELLING": "credit spread"}
+
+
+def option_text(o: OptionPlan | None, direction: str) -> str:
+    if o is None:
+        return "Settings defaults"
+    parts = []
+    for m in o.modes:
+        if m == "BUY_OPTIONS":
+            parts.append(f"buy {o.strike_selection} {'call' if direction == 'LONG' else 'put'}")
+        else:
+            kind = "bull put" if direction == "LONG" else "bear call"
+            parts.append(f"{kind} spread (short {o.spread_short_strike}, {o.spread_width_strikes} strike"
+                         f"{'s' if o.spread_width_strikes > 1 else ''} wide)")
+    expiry = "nearest expiry" if o.min_days_to_expiry == 0 else f"expiry at least {o.min_days_to_expiry} day" \
+        f"{'s' if o.min_days_to_expiry > 1 else ''} away"
+    return f"{', else '.join(parts)}; {expiry}"
+
+
+def plan_for(strategy) -> OptionPlan | None:
+    """The option plan of a built strategy object, if it is a custom strategy that has one."""
+    d = getattr(strategy, "d", None)
+    return d.options if isinstance(d, Definition) else None
 
 
 def catalog() -> dict:

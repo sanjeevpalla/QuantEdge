@@ -18,7 +18,7 @@ from app.db.models import AuditLog
 from app.db.models import CustomStrategy as Row
 from app.settings.service import get_active, update_section
 from app.strategies.config import load_shared
-from app.strategies.custom import Definition, Meta, build, catalog, describe, stop_text
+from app.strategies.custom import Definition, Meta, build, catalog, describe, option_text, stop_text
 
 router = APIRouter(prefix="/api/v1/custom-strategies", tags=["strategy-builder"])
 
@@ -51,6 +51,7 @@ def out(r: Row) -> dict:
     return {"id": r.id, "name": r.name, "description": r.description, "direction": r.direction,
             "version": r.version, "definition": r.definition, "archived": r.archived,
             "summary": describe(d), "stop": stop_text(d.stop, d.direction),
+            "option_trade": option_text(d.options, d.direction),
             "created_at": r.created_at.isoformat() if r.created_at else None,
             "updated_at": r.updated_at.isoformat() if r.updated_at else None}
 

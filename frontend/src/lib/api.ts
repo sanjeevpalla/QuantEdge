@@ -71,7 +71,7 @@ export interface StrategyInfo {
   backtest: BacktestStats | null;
   backtest_merged_trades: number;
   custom?: {
-    description: string; summary: string[]; stop: string; window: { start: string; end: string } | null;
+    description: string; summary: string[]; stop: string; option_trade: string; window: { start: string; end: string } | null;
     max_signals_per_day: number | null; definition: StrategyDefinition;
   };
 }
@@ -95,11 +95,21 @@ export interface StrategyDefinition {
   max_signals_per_day: number;
   stop: { type: "candle" | "level" | "percent" | "points"; level?: string | null; value?: string | null };
   cross_index: "OFF" | "BLOCK_ON_OPPOSING_MAJOR_LEVEL" | "CONFIRM" | "NEUTRAL_ALLOWED";
+  options?: OptionPlan | null;
+}
+
+export type OptionMode = "BUY_OPTIONS" | "DEFINED_RISK_SELLING";
+export interface OptionPlan {
+  modes: OptionMode[];
+  strike_selection: "ATM" | "ITM1" | "OTM1";
+  spread_short_strike: "ATM" | "OTM1";
+  spread_width_strikes: number;
+  min_days_to_expiry: number;
 }
 
 export interface CustomStrategyOut {
   id: string; name: string; description: string; direction: string; version: number;
-  definition: StrategyDefinition; summary: string[]; stop: string;
+  definition: StrategyDefinition; summary: string[]; stop: string; option_trade: string;
 }
 
 export interface Choice { value: string; label: string }

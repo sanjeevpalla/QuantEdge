@@ -517,6 +517,12 @@ The owner can build their own strategies in the dashboard (Strategies → New st
   - **Missing values:** a value that cannot be computed (no history, or the first candle not yet closed) makes its condition false. Nothing is filled in.
   - **Stops:** beyond the signal candle (default), beyond a level, or a percent or number of points from entry. The shared buffer (0.03%) and maximum distance (0.60%) apply, so a wider stop is rejected with `STOP_TOO_WIDE`.
   - **Exit:** the shared target and exit policy (§2.9 of the rulebook: 2R reference, pivot trailing stop, square-off).
+  - **Option trade** (`options`, optional; added 2026-12-22): the strategy's own option plan, replacing Settings → options for its signals.
+    - Fields: the order in which structures are tried (long option, credit spread, or either first), the long-option strike (ATM, ITM1, OTM1), the spread's short strike (ATM, OTM1) and width (1-10 strikes), and the minimum days to expiry (0 = nearest listed, including expiry day).
+    - Without it, the Settings defaults apply.
+    - Liquidity, bid-ask, open-interest and premium limits, one lot per trade, the trade limits and defined-risk-only selling still come from Settings and the risk engine.
+    - **Live paper trading:** `with_strategy_options` applies the plan to a signal from a single custom strategy. A signal merged from several strategies on one candle keeps the Settings defaults. The risk event records `option_plan` (`SETTINGS` or `STRATEGY:C###`).
+    - **Backtests:** each signal carries the plan (`SignalOptions`). It takes precedence over the run's option-mode and strike overrides for that strategy's signals, and the contracts prepared for a signal depend on its expiry rule and spread width.
 - **Triggering:** a signal fires on the first candle in the window where every condition holds, and again only after the conditions have stopped holding (one trigger per run of qualifying candles), up to the daily limit. Candles outside the window never qualify. Triggers go through the same `Strategy.trigger` checks as S01-S15.
 - **Integration:** `build_strategies(db=...)` adds the live custom strategies, so the live engine (`replay_day`), research replays and backtests run them exactly like S01-S15. They can be enabled for paper trading (`strategies.enabled` accepts `C###` ids), picked in backtests, and they appear in `GET /api/v1/strategies` (with `custom`: description, plain-language summary, stop, window, definition) and in signals, option setups, the risk engine and paper positions under their id.
 - **API:**

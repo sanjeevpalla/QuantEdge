@@ -20,10 +20,13 @@ from app.backtest.sim import (
     TRIGGER_MODEL,
     DayMarket,
     SignalIn,
+    SignalOptions,
     SimParams,
     TradeResult,
+    params_for,
     simulate_day,
     simulate_spot_day,
+    window_key,
 )
 from app.broker.fyers.history import FyersHistoryClient
 from app.context.builder import CONTEXT_VERSION
@@ -37,6 +40,7 @@ from app.risk.trailing import trail_levels
 from app.settings.schema import RETIRED_RISK_KEYS, SPEC_MAX_TRADES_PER_DAY, STRATEGY_IDS, is_strategy_id
 from app.settings.service import get_active
 from app.strategies.config import load_shared, load_strategy_configs
+from app.strategies.custom import plan_for
 from app.strategies.engine import run_day
 from app.strategies.registry import build_strategies
 from app.strategies.service import build_context
@@ -99,8 +103,11 @@ def versions(settings_version: int, strategies: dict | None = None) -> dict:
     }
 
 
-def _signal_in(und: str, s) -> SignalIn:
+def _signal_in(und: str, s, strategies: dict | None = None) -> SignalIn:
     e = s.evaluation
+    plan = plan_for((strategies or {}).get(s.strategy_ids[0])) if len(s.strategy_ids) == 1 else None
+    opts = SignalOptions(tuple(plan.modes), plan.strike_selection, plan.spread_short_strike,
+                         plan.spread_width_strikes, plan.min_days_to_expiry) if plan else None
     return SignalIn(
         s.dedupe_key,
         und,
@@ -110,6 +117,7 @@ def _signal_in(und: str, s) -> SignalIn:
         e.entry,
         e.stop,
         e.targets[0].price if e.targets else None,
+        opts,
     )
 
 
@@ -158,16 +166,19 @@ def _prepare_market(
     sources: dict,
 ) -> DayMarket:
     m = DayMarket(spot=spot, contracts={}, bars={})
-    each_side = p.setup.spread_width_strikes + 2
+    base = p
     for sig in signals:
+        p = params_for(base, sig)  # the strategy's own option plan, if any
+        each_side = p.setup.spread_width_strikes + 2
         t = sig.entry_ts
-        if (sig.underlying, t) in m.windows:
+        wk = window_key(sig, p)
+        if wk in m.windows:
             continue
         bar = next((b for b in spot.get(sig.underlying, []) if b.ts == t), None)
         cal = calendars[sig.underlying]
         expiry = cal.nearest(day, p.min_days_to_expiry)
         if bar is None or expiry is None:
-            m.windows[(sig.underlying, t)] = (expiry, [], [])
+            m.windows[wk] = (expiry, [], [])
             continue
         symbols = bd.contract_symbols(db, client, sig.underlying, expiry, expiry in cal.monthly, today)
         keys: dict[str, list[str]] = {"CE": [], "PE": []}
@@ -186,7 +197,7 @@ def _prepare_market(
                         db, inst_id, day, status
                     )
                 keys[ot].append(info.contract_key)
-        m.windows[(sig.underlying, t)] = (expiry, keys["CE"], keys["PE"])
+        m.windows[wk] = (expiry, keys["CE"], keys["PE"])
     return m
 
 
@@ -225,7 +236,7 @@ def execute(db: Session, run: BacktestRun, client: FyersHistoryClient | None, lo
             levels[und] = _day_levels(sctx)
             for s in run_day(und, candles, sctx, strategies, req.strategies):
                 if s.status == "CONFIRMED" and not s.research:
-                    sigs.append(_signal_in(und, s))
+                    sigs.append(_signal_in(und, s, strategies))
                 elif s.status != "CONFIRMED":
                     for r in s.reason_codes:
                         strategy_rejections[r] = strategy_rejections.get(r, 0) + 1

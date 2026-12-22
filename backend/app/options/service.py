@@ -45,6 +45,24 @@ from app.settings.service import get_active
 ChainFetcher = Callable[[str, date, int], dict]
 
 
+def with_strategy_options(db: Session, sig: StrategySignal, config: AppConfig) -> tuple[AppConfig, str]:
+    """A signal from one strategy-builder strategy with its own option plan uses that plan instead of
+    Settings -> options. Merged signals (several strategies on one candle) keep the Settings defaults."""
+    from app.db.models import CustomStrategy
+    from app.settings.schema import CUSTOM_ID
+    from app.strategies.custom import OptionPlan
+
+    ids = list(sig.strategy_ids or [sig.strategy_id])
+    if len(ids) != 1 or not CUSTOM_ID.match(ids[0]):
+        return config, "SETTINGS"
+    row = db.get(CustomStrategy, ids[0])
+    plan = (row.definition or {}).get("options") if row else None
+    if not plan:
+        return config, "SETTINGS"
+    opts = config.options.model_copy(update=OptionPlan.model_validate(plan).settings_fields())
+    return config.model_copy(update={"options": opts}), f"STRATEGY:{ids[0]}"
+
+
 def setup_params(config: AppConfig) -> SetupParams:
     o, m = config.options, config.market
     h, mi = map(int, m.square_off_time.split(":"))
@@ -168,6 +186,7 @@ def prepare_signal(db: Session, sig: StrategySignal, fetcher: ChainFetcher | Non
     stored so the journal shows why each structure was or was not tradable."""
     now = now or now_utc()
     version, config = get_active(db)
+    config, plan_source = with_strategy_options(db, sig, config)
     d = now.astimezone(IST).date()
     reasons_common: list[str] = []
     if sig.direction is None or sig.stop is None:
@@ -205,7 +224,8 @@ def prepare_signal(db: Session, sig: StrategySignal, fetcher: ChainFetcher | Non
         ev = RiskEvent(trading_date=d, signal_id=sig.id, option_setup_id=row.id, allowed=dec.allowed,
                        lots=dec.lots, risk_inr=dec.risk_inr, state=dec.state.value, reasons=list(dec.reasons),
                        remaining_daily_risk=None, per_trade_cap=None,
-                       details=dec.as_dict() | {"settings_version": version, "structure": st.structure})
+                       details=dec.as_dict() | {"settings_version": version, "structure": st.structure,
+                                                "option_plan": plan_source})
         db.add(ev)
         if dec.allowed and not selected:
             db.flush()

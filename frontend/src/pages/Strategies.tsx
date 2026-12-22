@@ -195,6 +195,7 @@ function CustomDetail({ s, cat, onToggle, busy, onDelete }: {
         <dt>Entry</dt><dd>Close of the first candle where every condition holds.</dd>
         <dt>Stop</dt><dd>{c.stop}, plus the 0.03% buffer (at most 0.60% from entry).</dd>
         <dt>Exit</dt><dd>{SHARED_EXIT}</dd>
+        <dt>Option trade</dt><dd>{c.option_trade === "Settings defaults" ? "Settings defaults (Settings → Options)" : c.option_trade.charAt(0).toUpperCase() + c.option_trade.slice(1)}</dd>
         <dt>When</dt><dd>{w ? `Candle closes ${w.start.slice(0, 5)}–${w.end.slice(0, 5)}` : "Until 15:00"}; up to {c.max_signals_per_day ?? 1} signal{(c.max_signals_per_day ?? 1) > 1 ? "s" : ""} a day.</dd>
         <dt>Cross-index</dt><dd>{s.cross_index === "OFF" ? "off" : s.cross_index.replaceAll("_", " ").toLowerCase()}</dd>
       </dl>
@@ -381,6 +382,7 @@ export function Strategies() {
                             <ul>{cu.summary.slice(0, 4).map((x, i) => <li key={i}>{x}</li>)}</ul>
                             {cu.summary.length > 4 && <span className="muted small">+{cu.summary.length - 4} more</span>}
                             <span className="sb-rules-stop">Stop: {cu.stop.toLowerCase()}</span>
+                            <span className="sb-rules-stop">Trade: {cu.option_trade}</span>
                           </div>
                         ) : <PatternSketch s={g.sketch} title={s.name} />}
                         <p className="sg-idea">{cu ? cu.description || "Your own strategy." : g.idea}</p>

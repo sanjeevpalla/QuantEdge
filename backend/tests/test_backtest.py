@@ -99,7 +99,7 @@ def market(ce_overrides=None, strikes=(25650, 25700, 25750)):
         bars[atm] = [bar(b) if b.ts == ts else b for b in bars[atm]]
     m = SIM.DayMarket(spot={"NIFTY": spot_bars()}, contracts=contracts, bars=bars)
     for t in timeline():
-        m.windows[("NIFTY", t)] = (EXP, keys, [])
+        m.windows[("NIFTY", t, P.min_days_to_expiry, P.setup.spread_width_strikes)] = (EXP, keys, [])
     return m, atm
 
 
@@ -487,3 +487,42 @@ def test_weekly_symbols_parse_even_when_the_calendar_flags_the_expiry_monthly():
     db = SimpleNamespace(scalars=lambda q: SimpleNamespace(first=lambda: row))
     out = contract_symbols(db, None, "FINNIFTY", date(2021, 1, 14), True, date(2026, 12, 22))
     assert out == {(D(12500), "CE"): syms[0], (D(12500), "PE"): syms[1]}
+
+
+# ---- strategy builder: a strategy's own option plan ---------------------------------------------------------
+def test_signal_option_plan_picks_its_own_strike():
+    m, atm = market({ist(9, 30): bar_with(high=1000)})
+    own = SIM.SignalOptions(("BUY_OPTIONS",), "ITM1", "ATM", P.setup.spread_width_strikes, P.min_days_to_expiry)
+    (res,), _ = run([replace(sig(), strategy_ids=("C001",), options=own)], m)
+    assert res.outcome == "TRADE" and "25650" in res.payload["entries"][0]["contract_key"]  # ITM1 call
+    (base,), _ = run([sig()], market({ist(9, 30): bar_with(high=1000)})[0])
+    assert "25700" in base.payload["entries"][0]["contract_key"]  # the run's ATM default
+
+
+def test_signal_option_plan_uses_its_own_expiry_rule():
+    m, _ = market()
+    later = SIM.SignalOptions(("BUY_OPTIONS",), "ATM", "ATM", P.setup.spread_width_strikes, 3)
+    (res,), _ = run([replace(sig(), options=later)], m)
+    assert res.outcome == "REJECTED" and res.reasons == ["NO_EXPIRY"]  # no contracts prepared for that rule
+
+
+def test_live_signals_use_a_custom_strategy_option_plan():
+    from types import SimpleNamespace
+
+    from app.options.service import with_strategy_options
+    from app.settings.schema import AppConfig
+
+    plan = {"modes": ["DEFINED_RISK_SELLING"], "strike_selection": "OTM1", "spread_short_strike": "OTM1",
+            "spread_width_strikes": 2, "min_days_to_expiry": 1}
+    rows = {"C001": SimpleNamespace(definition={"options": plan}), "C002": SimpleNamespace(definition={})}
+    db = SimpleNamespace(get=lambda _model, key: rows.get(key))
+    base = AppConfig()
+
+    cfg, src = with_strategy_options(db, SimpleNamespace(strategy_ids=["C001"], strategy_id="C001"), base)
+    o = cfg.options
+    assert src == "STRATEGY:C001" and o.modes == ["DEFINED_RISK_SELLING"] and o.default_strike_selection == "OTM1"
+    assert (o.spread_short_strike, o.spread_width_strikes, o.min_days_to_expiry) == ("OTM1", 2, 1)
+    assert base.options.modes == ["BUY_OPTIONS", "DEFINED_RISK_SELLING"]  # Settings untouched
+    for ids in (["C002"], ["S01"], ["C001", "S01"]):  # no plan, a book strategy, a merged signal
+        cfg, src = with_strategy_options(db, SimpleNamespace(strategy_ids=ids, strategy_id=ids[0]), base)
+        assert src == "SETTINGS" and cfg is base

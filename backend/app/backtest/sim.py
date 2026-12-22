@@ -70,6 +70,17 @@ class SimParams:
 
 
 @dataclass(frozen=True)
+class SignalOptions:
+    """A strategy's own option plan (strategy builder); replaces the run's option settings for its signals."""
+
+    modes: tuple[str, ...]
+    strike_selection: str
+    spread_short_strike: str
+    spread_width_strikes: int
+    min_days_to_expiry: int
+
+
+@dataclass(frozen=True)
 class SignalIn:
     """A confirmed signal as the strategy engine emitted it."""
 
@@ -81,10 +92,28 @@ class SignalIn:
     entry: Decimal
     stop: Decimal
     target: Decimal | None
+    options: SignalOptions | None = None
 
     @property
     def entry_ts(self) -> datetime:
         return self.candle_ts + FIVE
+
+
+def params_for(p: SimParams, sig: SignalIn) -> SimParams:
+    """The run's parameters with the signal's own option plan applied, if it has one."""
+    o = sig.options
+    if o is None:
+        return p
+    return replace(p, option_modes=o.modes, min_days_to_expiry=o.min_days_to_expiry,
+                   setup=replace(p.setup, strike_selection=o.strike_selection,
+                                 spread_short_strike=o.spread_short_strike,
+                                 spread_width_strikes=o.spread_width_strikes))
+
+
+def window_key(sig: SignalIn, p: SimParams) -> tuple:
+    """DayMarket.windows key: contracts around the money at entry for an expiry rule and spread width.
+    `p` must already be the signal's effective parameters (params_for)."""
+    return (sig.underlying, sig.entry_ts, p.min_days_to_expiry, p.setup.spread_width_strikes)
 
 
 @dataclass
@@ -94,7 +123,7 @@ class DayMarket:
     spot: dict[str, list[Bar]]  # underlying -> today's spot bars
     contracts: dict[str, ContractInfo]  # contract_key -> facts
     bars: dict[str, list[OptBar]]  # contract_key -> today's option bars
-    # (underlying, entry_ts) -> contract keys listed around the money at that time, and the expiry used
+    # window_key(signal) -> contract keys listed around the money at that time, and the expiry used
     windows: dict[tuple[str, datetime], tuple[date | None, list[str], list[str]]] = field(default_factory=dict)
     trail_levels: dict[str, list[Decimal]] = field(default_factory=dict)  # underlying -> pivot levels for the day
 
@@ -276,10 +305,11 @@ def simulate_day(
 def _try_open(
     sig: SignalIn, m: DayMarket, risk: DayRisk, limits: RiskLimits, p: SimParams, health: Health, t: datetime
 ) -> tuple[Position | None, TradeResult | None]:
+    p = params_for(p, sig)
     spot_bar = m.spot_at(sig.underlying, t)
     if spot_bar is None:
         return None, TradeResult(sig, "REJECTED", [NO_SPOT_BAR])
-    expiry, ce_keys, pe_keys = m.windows.get((sig.underlying, t), (None, [], []))
+    expiry, ce_keys, pe_keys = m.windows.get(window_key(sig, p), (None, [], []))
     if expiry is None:
         return None, TradeResult(sig, "REJECTED", [NO_EXPIRY])
     if not ce_keys and not pe_keys:

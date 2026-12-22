@@ -119,9 +119,12 @@ def test_strategy_builder_crud_enable_and_archive(client):
     on = client.put("/api/v1/settings/strategies", json={"values": {"enabled": [sid]}, "confirm": True}, headers=h)
     assert on.status_code == 200, on.text
 
+    plan = {"modes": ["BUY_OPTIONS"], "strike_selection": "ITM1"}
     up = client.put(f"/api/v1/custom-strategies/{sid}", json={"name": "PDH break", "definition": {
-        **definition, "max_signals_per_day": 2}}, headers=h)
+        **definition, "max_signals_per_day": 2, "options": plan}}, headers=h)
     assert up.status_code == 200 and up.json()["version"] == 2
+    assert up.json()["option_trade"] == "buy ITM1 call; nearest expiry"
+    assert up.json()["definition"]["options"]["spread_width_strikes"] == 1
 
     pv = client.post("/api/v1/custom-strategies/preview", json={"definition": definition, "underlying": "NIFTY",
                                                                 "date": "2026-12-18"}, headers=h)
