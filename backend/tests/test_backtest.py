@@ -37,7 +37,11 @@ def test_lot_sizes_are_dated_by_expiry_and_unknown_before_the_first_entry():
     assert lot_size("BANKNIFTY", date(2026, 1, 27)) == 30 and lot_size("BANKNIFTY", date(2025, 12, 30)) == 35
     assert lot_size("BANKNIFTY", date(2025, 7, 31)) == 35 and lot_size("BANKNIFTY", date(2025, 5, 29)) == 30
     assert lot_size("BANKNIFTY", date(2025, 6, 26)) is None  # sources disagree
-    assert lot_size("BANKNIFTY", date(2025, 1, 29)) == 15
+    assert lot_size("BANKNIFTY", date(2025, 1, 29)) == 15 and lot_size("BANKNIFTY", date(2023, 7, 27)) == 15
+    assert lot_size("BANKNIFTY", date(2023, 7, 20)) == 25 and lot_size("BANKNIFTY", date(2020, 7, 30)) == 25
+    assert lot_size("BANKNIFTY", date(2020, 7, 23)) == 20 and lot_size("BANKNIFTY", date(2018, 11, 1)) == 20
+    assert lot_size("BANKNIFTY", date(2018, 10, 25)) == 40 and lot_size("BANKNIFTY", date(2018, 10, 11)) == 40
+    assert lot_size("BANKNIFTY", date(2018, 10, 4)) is None  # before the first entry
     assert contract_info("NIFTY", date(2018, 9, 27), D(25000), "CE", "X") is None
 
 

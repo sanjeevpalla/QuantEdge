@@ -43,11 +43,31 @@ NIFTY:
       NSE circular NSE/FAOP/70616 (3 Oct 2025): NIFTY 75 -> 65; last old-lot weekly 2025-12-23, first new
       2026-01-06. Confirmed by the FYERS symbol master archived 2026-12 (lot 65 on all listed expiries).
 BANKNIFTY:
-  - from_expiry: 2024-12-01   # earliest expiry covered here; monthly only (weeklies ended Nov 2024)
+  - from_expiry: 2018-10-11   # earliest BANKNIFTY expiry in the stored FYERS history
+    lot_size: 40
+    source: >-
+      NSE circular NSE/FAOP/39012 (28 Sep 2018): BANKNIFTY present market lot 40; the lot is revised only after
+      expiry of the October 2018 contracts (2018-10-25).
+  - from_expiry: 2018-11-01   # first expiry after the October 2018 contracts
+    lot_size: 20
+    source: >-
+      NSE circular NSE/FAOP/39012 (28 Sep 2018): BANKNIFTY 40 -> 20, revised after expiry of the October 2018
+      contracts, in effect from 26 Oct 2018. A downward revision, so the circular's rule keeping Nov/Dec 2018
+      contracts on the old lot (written for upward revisions) does not apply; Zerodha bulletin 199104 (26 Oct
+      2018): existing positions of one lot of 40 became two lots of 20.
+  - from_expiry: 2020-07-30   # first monthly with the revised lot; the July 2020 weeklies kept 20
+    lot_size: 25
+    source: >-
+      NSE circular FAOP44039 (2020, linked by brokers; not read here): BANKNIFTY 20 -> 25 for contracts expiring
+      on or after 30 Jul 2020; the 2, 9, 16 and 23 Jul 2020 weeklies keep 20 (Zerodha bulletin 259066, 26 Jun
+      2020, with its expiry table; TradingQnA 82105).
+  - from_expiry: 2023-07-27   # July 2023 monthly; the July 2023 weeklies kept 25
     lot_size: 15
     source: >-
-      NSE circular NSE/FAOP/64625: present lot 15, kept by existing contracts. Last monthly with the old lot
-      2025-01-29 (Zerodha bulletin 393605, FYERS notice of 21 Oct 2024).
+      NSE circular NSE/FAOP/56233 (31 Mar 2023): BANKNIFTY 25 -> 15 from the July 2023 monthly expiry and the
+      August 2023 weeklies; April-June 2023 contracts keep 25. Present lot 15 confirmed by NSE/FAOP/64625, kept
+      by existing contracts; last monthly with 15: 2025-01-29 (Zerodha bulletin 393605, FYERS notice of
+      21 Oct 2024).
   - from_expiry: 2025-02-26   # first monthly expiry with the revised lot
     lot_size: 30
     source: >-
