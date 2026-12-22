@@ -84,6 +84,18 @@ def test_settings_versioning_and_audit(client):
     assert changes[-1]["details"]["changed"] == {"max_trades_per_day": {"old": 2, "new": 1}}
 
 
+def test_strategy_catalogue_lists_all_fifteen_with_stats(client):
+    _login(client)
+    r = client.get("/api/v1/strategies")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [s["strategy_id"] for s in body["strategies"]] == [f"S{i:02d}" for i in range(1, 16)]
+    assert body["signal_stats_days"] == 90
+    s11 = next(s for s in body["strategies"] if s["strategy_id"] == "S11")
+    assert s11["params"]["min_leg1_pct"] is not None and "CURRENT_DAY_HIGH" in s11["required_levels"]
+    assert set(s11["signals"]) == {"confirmed", "rejected", "research", "last_date"}
+
+
 def test_audit_log_is_append_only(client):
     from sqlalchemy.exc import DBAPIError
 
@@ -480,3 +492,4 @@ def test_lockout_after_repeated_failures(client):
         client.post("/api/v1/auth/login", json={"username": "owner", "password": "wrong-password-x"})
     r = client.post("/api/v1/auth/login", json={"username": "owner", "password": PASSWORD})
     assert r.status_code == 423
+

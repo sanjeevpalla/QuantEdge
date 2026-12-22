@@ -64,9 +64,25 @@ export interface StrategyInfo {
   allowed_sessions: string[];
   enabled: boolean;
   emits_signals: boolean;
+  required_levels: string[];
+  params: Record<string, unknown>;
+  approved_at: string;
+  signals: { confirmed: number; rejected: number; research: number; last_date: string | null };
+  backtest: BacktestStats | null;
+  backtest_merged_trades: number;
 }
 
-export interface StrategyCatalogue { rulebook_version: string; strategies: StrategyInfo[] }
+export interface BacktestStats {
+  trades: number; net_pnl: string | null; win_rate_pct: string | null; avg_win: string | null; avg_loss: string | null;
+  expectancy: string | null; avg_r: string | null; profit_factor: string | null;
+}
+
+export interface StrategyCatalogue {
+  rulebook_version: string;
+  signal_stats_days: number;
+  latest_backtest: { id: string; start_date: string; end_date: string; underlyings: string[] | null; units: string | null } | null;
+  strategies: StrategyInfo[];
+}
 
 export interface SignalTarget { name: string; price: string; r_multiple: string }
 

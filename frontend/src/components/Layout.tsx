@@ -4,6 +4,7 @@ import { useAuth } from "../lib/auth";
 const NAV = [
   { to: "/", label: "Control Center", end: true },
   { to: "/chart", label: "Live Chart" },
+  { to: "/strategies", label: "Strategies" },
   { to: "/signals", label: "Signals" },
   { to: "/paper", label: "Paper Positions" },
   { to: "/backtests", label: "Backtests" },
