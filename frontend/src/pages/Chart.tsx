@@ -22,9 +22,10 @@ const SESSION_OPEN = (9 * 60 + 15) * 60;
 const SESSION_CLOSE = (15 * 60 + 30) * 60;
 const todayIst = () => new Date(Date.now() + IST_OFFSET * 1000).toISOString().slice(0, 10);
 
+// TradingView light theme
 const THEME = {
-  bg: "#131722", panel: "#1e222d", line: "#2a2e39", text: "#d1d4dc", muted: "#787b86",
-  up: "#089981", down: "#f23645", blue: "#2962ff",
+  bg: "#ffffff", panel: "#f0f3fa", line: "#e0e3eb", text: "#131722", muted: "#787b86",
+  up: "#089981", down: "#f23645", blue: "#2962ff", grid: "#f0f3fa", crosshair: "#9598a1", label: "#131722",
 };
 
 const INDICATORS = {
@@ -38,12 +39,12 @@ const INDICATORS = {
 type Ind = keyof typeof INDICATORS;
 
 const GROUPS = {
-  core: { label: "PDH / PDL / CPR", color: "#5b9cf6" },
-  pivots: { label: "Daily pivots", color: "#f0b90b" },
-  weekly: { label: "Weekly pivots", color: "#b388ff" },
-  virgin: { label: "Virgin CPRs", color: "#26c6da" },
-  gaps: { label: "Open gaps", color: "#ff7043" },
-  day: { label: "Day high / low", color: "#9598a1" },
+  core: { label: "PDH / PDL / CPR", color: "#1f5fbf" },
+  pivots: { label: "Daily pivots", color: "#8a5a00" },
+  weekly: { label: "Weekly pivots", color: "#7a4cc2" },
+  virgin: { label: "Virgin CPRs", color: "#0f7d6e" },
+  gaps: { label: "Open gaps", color: "#b42318" },
+  day: { label: "Day high / low", color: "#475467" },
 } as const;
 type Group = keyof typeof GROUPS;
 
@@ -179,9 +180,9 @@ export function Chart() {
     const c = createChart(box.current, {
       autoSize: true,
       layout: { background: { color: THEME.bg }, textColor: THEME.text, fontSize: 12, panes: { separatorColor: THEME.line } },
-      grid: { vertLines: { color: "#1f2330" }, horzLines: { color: "#1f2330" } },
-      crosshair: { mode: CrosshairMode.Normal, vertLine: { color: "#758696", labelBackgroundColor: "#363a45" },
-        horzLine: { color: "#758696", labelBackgroundColor: "#363a45" } },
+      grid: { vertLines: { color: THEME.grid }, horzLines: { color: THEME.grid } },
+      crosshair: { mode: CrosshairMode.Normal, vertLine: { color: THEME.crosshair, labelBackgroundColor: THEME.label },
+        horzLine: { color: THEME.crosshair, labelBackgroundColor: THEME.label } },
       timeScale: { timeVisible: true, secondsVisible: false, borderColor: THEME.line, rightOffset: 8 },
       rightPriceScale: { borderColor: THEME.line },
     });
@@ -204,6 +205,8 @@ export function Chart() {
     let cancelled = false;
     setBars([]); setMeta(null); setError(null); setLoading(true);
     shownFirst.current = null;
+    setHover(null);
+    chart.current?.panes().forEach((_, i) => chart.current?.priceScale("right", i).applyOptions({ autoScale: true }));
     load(day, TF_DAYS[tf]).then((r) => {
       if (cancelled) return;
       setBars(r.candles.map(toBar));
@@ -293,7 +296,13 @@ export function Chart() {
 
   // ---- indicators (recomputed at most twice a second while ticks arrive)
   const [indBars, setIndBars] = useState<Bar[]>([]);
-  useEffect(() => { const id = setTimeout(() => setIndBars(bars), 500); return () => clearTimeout(id); }, [bars]);
+  const indShape = useRef("");
+  useEffect(() => {
+    const shape = `${symbol}|${tf}|${bars[0]?.time ?? ""}`;
+    if (shape !== indShape.current) { indShape.current = shape; setIndBars(bars); return; }
+    const id = setTimeout(() => setIndBars(bars), 500);
+    return () => clearTimeout(id);
+  }, [bars]); // eslint-disable-line react-hooks/exhaustive-deps
   const indKey = (Object.keys(inds) as Ind[]).filter((k) => inds[k]).join(",");
   useEffect(() => {
     const c = chart.current;
@@ -341,7 +350,9 @@ export function Chart() {
   }, [indBars, indKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- context price levels
-  const levels = useMemo(() => levelsFrom(ctx.data), [ctx.data]);
+  // only the context of the index and date on screen (the previous index's levels would stretch the price scale)
+  const ctxNow = ctx.data && ctx.data.underlying === symbol && ctx.data.trading_date === day ? ctx.data : null;
+  const levels = useMemo(() => levelsFrom(ctxNow), [ctxNow]);
   useEffect(() => {
     const s = candles.current;
     if (!s) return;
@@ -419,7 +430,7 @@ export function Chart() {
     const chg = last !== null && prev !== null ? last - prev : null;
     return { s, last, chg, pct: chg !== null && prev ? (chg / prev) * 100 : null, live: Boolean(t) || Boolean(q?.live) };
   });
-  const c = ctx.data;
+  const c = ctxNow;
   const empty = !loading && !error && bars.length === 0;
 
   return (
