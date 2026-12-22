@@ -18,7 +18,6 @@ export function Layout() {
     <div className="shell">
       <header className="topbar">
         <span className="brand">QuantEdge</span>
-        <span className="mode-badge" title="V1 never places real orders">PAPER MODE — NO REAL ORDERS ARE SENT</span>
         <span className="spacer" />
         <span className="muted">{user?.username}</span>
         <button className="link" onClick={() => void logout()}>Log out</button>
