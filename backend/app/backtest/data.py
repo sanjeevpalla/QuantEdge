@@ -321,3 +321,77 @@ def backfill_options(
             log(f"  {i + 1}/{len(need)} contracts, {stats['requests']} requests, expiry {e}")
     db.commit()
     return {"underlying": und} | stats
+
+
+FUTURES_LIFE_DAYS = 95  # NSE index futures list three monthly series, so a contract trades for about 3 months
+
+
+def futures_symbols(db: Session, client: FyersHistoryClient, und: str, start: date, today: date) -> dict[date, str]:
+    """Monthly futures expiry -> provider symbol. Past expiries: the futures list FYERS reports for that expiry;
+    current ones: the symbol master."""
+    out: dict[date, str] = {}
+    monthly = db.scalars(
+        select(OptionExpiry.expiry).where(
+            OptionExpiry.underlying == und, OptionExpiry.provider == PROVIDER, OptionExpiry.monthly.is_(True),
+            OptionExpiry.expiry >= start, OptionExpiry.expiry < today,
+        )
+    )
+    for e in sorted(monthly):
+        r = client.expired_symbols(SPOT_SYMBOLS[und], e)
+        futs = ((r.get("data") or {}).get("contracts") or {}).get("futures") or [] if r.get("s") == "ok" else []
+        if futs:
+            out[e] = sorted(futs)[0]
+    rows = db.execute(
+        select(Instrument.expiry, InstrumentVersion.provider_symbol)
+        .join(InstrumentVersion, InstrumentVersion.instrument_id == Instrument.id)
+        .where(
+            Instrument.underlying == und, Instrument.instrument_type == "FUT", Instrument.expiry >= today,
+            InstrumentVersion.provider == PROVIDER, InstrumentVersion.valid_to.is_(None),
+        )
+    )
+    out.update({e: s for e, s in rows})
+    return out
+
+
+def backfill_futures(
+    db: Session, client: FyersHistoryClient, und: str, start: date, end: date, today: date, log=print
+) -> dict:
+    """Bulk download of index futures 5-minute candles (spec §16.1): every monthly contract over its listed life
+    (about three months before expiry), clipped to [start, end]. Coverage-aware, so stored days are skipped;
+    days before a contract listed are recorded as not available, never filled in."""
+    from app.broker.fyers.symbols import contract_key
+
+    calendar(db, client, und, start, end, today)  # makes sure the monthly expiries are stored
+    db.commit()
+    syms = futures_symbols(db, client, und, start, today)
+    monthly = sorted(db.scalars(
+        select(OptionExpiry.expiry).where(OptionExpiry.underlying == und, OptionExpiry.provider == PROVIDER,
+                                          OptionExpiry.monthly.is_(True), OptionExpiry.expiry >= start,
+                                          OptionExpiry.expiry < today)
+    ))
+    missing = [e for e in monthly if e not in syms]
+    log(f"{und}: {len(syms)} futures contracts, {len(missing)} past monthly expiries without a futures symbol")
+    stats = {"contracts": len(syms), "requests": 0, "statuses": {}, "errors": 0,
+             "expiries_without_symbol": [e.isoformat() for e in missing]}
+    raw = get_settings().raw_archive_dir
+    for e, sym in sorted(syms.items()):
+        a, b = max(start, e - timedelta(days=FUTURES_LIFE_DAYS)), min(end, e)
+        if a > b:
+            continue
+        spec = InstrumentSpec(contract_key("NSE", und, "FUT", e), "NSE", und, "FUT", sym, None, 0,
+                              Decimal("0.05"), e)
+        inst = get_or_create(db, spec)
+        fetch = client.get_contract_history if e < today else client.get_history
+        try:
+            r = ingest_range(db, fetch, PROVIDER, inst.id, sym, "5m", a, b, raw)
+        except ProviderLimitReached as exc:
+            db.commit()
+            stats["stopped"] = f"provider daily limit at {sym}: {exc}"
+            log(f"  stopped: {stats['stopped']}")
+            break
+        db.commit()
+        stats["requests"] += r.requests_made
+        stats["errors"] += 1 if r.error else 0
+        for st in r.statuses.values():
+            stats["statuses"][st] = stats["statuses"].get(st, 0) + 1
+    return {"underlying": und} | stats

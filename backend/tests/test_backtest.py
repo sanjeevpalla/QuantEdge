@@ -443,3 +443,31 @@ def test_options_backfill_stops_at_the_daily_limit(monkeypatch):
     assert len(calls) == 2  # nothing is requested after the limit
     assert out["requests"] == 1 and out["contracts"] == 4
     assert "requests/day" in out["stopped"]
+
+
+def test_futures_backfill_covers_each_contract_life_and_stops_at_the_daily_limit(monkeypatch):
+    import app.backtest.data as data
+    from app.broker.fyers.history import ProviderLimitReached
+
+    e1, e2, e3 = date(2024, 1, 25), date(2024, 2, 29), date(2024, 3, 28)
+    syms = {e1: "NSE:NIFTY24JANFUT", e2: "NSE:NIFTY24FEBFUT", e3: "NSE:NIFTY24MARFUT"}
+    monkeypatch.setattr(data, "calendar", lambda *a, **k: None)
+    monkeypatch.setattr(data, "futures_symbols", lambda *a: syms)
+    monkeypatch.setattr(data, "get_or_create", lambda db, spec: SimpleNamespace(id=spec.contract_key))
+    calls = []
+
+    def ingest(db, fetch, provider, iid, sym, tf, a, b, raw):
+        calls.append((sym, a, b))
+        if sym.endswith("MARFUT"):
+            raise ProviderLimitReached("limit of 5,000 requests/day")
+        return SimpleNamespace(requests_made=1, error=None, statuses={a.isoformat(): "COMPLETE"})
+
+    monkeypatch.setattr(data, "ingest_range", ingest)
+    db = SimpleNamespace(commit=lambda: None, scalars=lambda q: [e1, e2, e3])
+    client = SimpleNamespace(get_contract_history=None, get_history=None)
+    out = data.backfill_futures(db, client, "NIFTY", date(2023, 11, 1), date(2024, 3, 15), date(2024, 12, 1),
+                                log=lambda m: None)
+    assert calls[0] == ("NSE:NIFTY24JANFUT", date(2023, 11, 1), e1)  # clipped to the requested start
+    assert calls[1] == ("NSE:NIFTY24FEBFUT", e2 - timedelta(days=data.FUTURES_LIFE_DAYS), e2)
+    assert calls[2][2] == date(2024, 3, 15)  # clipped to the requested end
+    assert out["requests"] == 2 and "requests/day" in out["stopped"]
