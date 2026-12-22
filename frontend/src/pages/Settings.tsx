@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useConfirm, useToast } from "../components/Dialogs";
 import { useSearchParams } from "react-router-dom";
 import { api, ApiError, type FyersStatus, type SettingsOut, type StrategyCatalogue, type TelegramStatus } from "../lib/api";
 import { useApi } from "../lib/useApi";
@@ -52,6 +53,8 @@ export function Settings() {
 }
 
 function RiskCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: SettingsOut) => void }) {
+  const confirm = useConfirm();
+  const toast = useToast();
   const risk = data.config.risk as Num;
   const [form, setForm] = useState<Num>(risk);
   const [error, setError] = useState<string | null>(null);
@@ -65,12 +68,13 @@ function RiskCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: SettingsO
 
   async function save() {
     const diff = fields.filter(([k]) => form[k] !== risk[k]).map(([k, label]) => `${label}: ${risk[k]} → ${form[k]}`);
-    if (!window.confirm(`Change risk limits?\n\n${diff.join("\n")}`)) return;
+    if (!(await confirm({ title: "Change risk limits?", details: diff, confirmLabel: "Save changes" }))) return;
     try {
       const values = Object.fromEntries(fields.map(([k]) => [k, form[k]]));
       onSaved(await api<SettingsOut>("/settings/risk", { method: "PUT", body: { values, confirm: true } }));
+      toast("success", "Settings saved");
       setError(null);
-    } catch (e) { setError(errorText(e)); }
+    } catch (e) { setError(errorText(e)); toast("error", "Not saved", errorText(e)); }
   }
 
   return (
@@ -94,17 +98,21 @@ function RiskCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: SettingsO
 }
 
 function CapitalCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: SettingsOut) => void }) {
+  const confirm = useConfirm();
+  const toast = useToast();
   const current = (data.config.capital as Num).initial_capital_inr;
   const [value, setValue] = useState(current);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => setValue(current), [current]);
 
   async function save() {
-    if (!window.confirm(`Change capital from ₹${current.toLocaleString("en-IN")} to ₹${value.toLocaleString("en-IN")}? One lot must fit in the capital.`)) return;
+    if (!(await confirm({ title: "Change paper capital?", message: "One lot must fit in the capital.",
+      details: [`Capital: ₹${current.toLocaleString("en-IN")} → ₹${value.toLocaleString("en-IN")}`], confirmLabel: "Save capital" }))) return;
     try {
       onSaved(await api<SettingsOut>("/settings/capital", { method: "PUT", body: { values: { initial_capital_inr: value }, confirm: true } }));
+      toast("success", "Settings saved");
       setError(null);
-    } catch (e) { setError(errorText(e)); }
+    } catch (e) { setError(errorText(e)); toast("error", "Not saved", errorText(e)); }
   }
 
   return (
@@ -123,20 +131,22 @@ function AlertsCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: Setting
   const alerts = data.config.alerts as Record<string, boolean>;
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const toast = useToast();
   const tg = useApi<TelegramStatus>("/integrations/telegram/status");
 
   async function test() {
     try {
       await api("/integrations/telegram/test", { method: "POST" });
       setNote("Test message sent."); setError(null); tg.reload();
-    } catch (e) { setError(errorText(e)); }
+      toast("success", "Test message sent");
+    } catch (e) { setError(errorText(e)); toast("error", "Test message failed", errorText(e)); }
   }
 
   async function toggle(key: string) {
     try {
       onSaved(await api<SettingsOut>("/settings/alerts", { method: "PUT", body: { values: { [key]: !alerts[key] } } }));
       setError(null);
-    } catch (e) { setError(errorText(e)); }
+    } catch (e) { setError(errorText(e)); toast("error", "Not saved", errorText(e)); }
   }
 
   return (
@@ -222,6 +232,8 @@ const CONTEXT_FIELDS: [string, string, number][] = [
 ];
 
 function ContextCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: SettingsOut) => void }) {
+  const confirm = useConfirm();
+  const toast = useToast();
   const current = data.config.context as Num;
   const [form, setForm] = useState<Num>(current);
   const [error, setError] = useState<string | null>(null);
@@ -230,12 +242,14 @@ function ContextCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: Settin
 
   async function save() {
     const lines = diff.map(([k, label]) => `${label}: ${current[k]} → ${form[k]}`);
-    if (!window.confirm(`These are approved strategy-rule parameters (rulebook §2). Change them?\n\n${lines.join("\n")}`)) return;
+    if (!(await confirm({ title: "Change strategy-rule parameters?", message: "These are approved rulebook values (§2). Every strategy uses them.",
+      details: lines, confirmLabel: "Save changes", tone: "warning" }))) return;
     try {
       const values = Object.fromEntries(diff.map(([k]) => [k, form[k]]));
       onSaved(await api<SettingsOut>("/settings/context", { method: "PUT", body: { values, confirm: true } }));
+      toast("success", "Settings saved");
       setError(null);
-    } catch (e) { setError(errorText(e)); }
+    } catch (e) { setError(errorText(e)); toast("error", "Not saved", errorText(e)); }
   }
 
   return (
@@ -256,6 +270,8 @@ function ContextCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: Settin
 }
 
 function StrategiesCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: SettingsOut) => void }) {
+  const confirm = useConfirm();
+  const toast = useToast();
   const catalogue = useApi<StrategyCatalogue>("/strategies");
   const enabled = (data.config.strategies?.enabled as string[] | undefined) ?? [];
   const [error, setError] = useState<string | null>(null);
@@ -263,12 +279,15 @@ function StrategiesCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: Set
   async function toggle(id: string, name: string) {
     const on = enabled.includes(id);
     const next = on ? enabled.filter((x) => x !== id) : [...enabled, id];
-    if (!window.confirm(`${on ? "Disable" : "Enable"} ${id} ${name}? ${on ? "It stops emitting signals." : "It starts emitting paper signals from the next final candle."}`)) return;
+    if (!(await confirm({ title: `${on ? "Disable" : "Enable"} ${name}?`,
+      message: on ? "It stops emitting signals." : "It starts emitting paper signals from the next final 5-minute candle.",
+      confirmLabel: on ? "Disable" : "Enable", tone: on ? "warning" : "success" }))) return;
     try {
       onSaved(await api<SettingsOut>("/settings/strategies", { method: "PUT", body: { values: { enabled: next }, confirm: true } }));
+      toast("success", "Settings saved");
       setError(null);
       catalogue.reload();
-    } catch (e) { setError(errorText(e)); }
+    } catch (e) { setError(errorText(e)); toast("error", "Not saved", errorText(e)); }
   }
 
   return (
@@ -321,6 +340,8 @@ const OPTION_NUM_FIELDS: [string, string, number][] = [
 ];
 
 function OptionsCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: SettingsOut) => void }) {
+  const confirm = useConfirm();
+  const toast = useToast();
   const current = data.config.options as Record<string, unknown>;
   const [form, setForm] = useState<Record<string, unknown>>(current);
   const [error, setError] = useState<string | null>(null);
@@ -336,12 +357,14 @@ function OptionsCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: Settin
 
   async function save() {
     const lines = diff.map((k) => `${k}: ${JSON.stringify(current[k])} → ${JSON.stringify(form[k])}`);
-    if (!window.confirm(`Change option-selection settings? They change which setups the risk engine sees.\n\n${lines.join("\n")}`)) return;
+    if (!(await confirm({ title: "Change option selection?", message: "This changes which option setups the risk engine sees.",
+      details: lines, confirmLabel: "Save changes" }))) return;
     try {
       const values = Object.fromEntries(diff.map((k) => [k, form[k]]));
       onSaved(await api<SettingsOut>("/settings/options", { method: "PUT", body: { values, confirm: true } }));
+      toast("success", "Settings saved");
       setError(null);
-    } catch (e) { setError(errorText(e)); }
+    } catch (e) { setError(errorText(e)); toast("error", "Not saved", errorText(e)); }
   }
 
   return (

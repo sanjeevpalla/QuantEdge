@@ -3,6 +3,7 @@ import { useState } from "react";
 import { api } from "../lib/api";
 import type { PaperStatus, RiskStatus } from "../lib/api";
 import { useApi } from "../lib/useApi";
+import { useConfirm, useToast } from "./Dialogs";
 import { Status } from "./Status";
 
 export function RiskStateCard() {
@@ -29,14 +30,18 @@ export function RiskStateCard() {
 export function PaperEngineCard() {
   const { data, error, reload } = useApi<PaperStatus>("/paper/status", 10_000);
   const [msg, setMsg] = useState<string | null>(null);
+  const confirm = useConfirm();
+  const toast = useToast();
 
-  async function act(path: string, confirmText?: string) {
-    if (confirmText && !window.confirm(confirmText)) return;
+  async function act(path: string, done: string, ask?: Parameters<typeof confirm>[0]) {
+    if (ask && !(await confirm(ask))) return;
     try {
       const r = await api<PaperStatus & { closed?: string[]; still_open?: string[] }>(path, { method: "POST" });
-      setMsg(r.still_open && r.still_open.length ? `${r.still_open.length} position(s) had no quote and are still open.` : null);
+      const left = r.still_open && r.still_open.length ? `${r.still_open.length} position(s) had no quote and are still open.` : null;
+      setMsg(left);
       reload();
-    } catch (e) { setMsg((e as Error).message); }
+      toast(left ? "warning" : "success", done, left ?? undefined);
+    } catch (e) { setMsg((e as Error).message); toast("error", "Action failed", (e as Error).message); }
   }
 
   return (
@@ -51,10 +56,13 @@ export function PaperEngineCard() {
           </dl>
           <div className="toolbar">
             {data.mode === "LIVE_PAPER"
-              ? <button onClick={() => void act("/paper/pause")}>Pause new entries</button>
-              : <button onClick={() => void act("/paper/resume")}>Resume</button>}
-            <button style={{ background: "var(--bad)" }}
-              onClick={() => void act("/paper/emergency-stop", "Emergency stop: pause paper trading and close every open paper position now?")}>
+              ? <button onClick={() => void act("/paper/pause", "New paper entries paused")}>Pause new entries</button>
+              : <button onClick={() => void act("/paper/resume", "Paper trading resumed")}>Resume</button>}
+            <button className="danger"
+              onClick={() => void act("/paper/emergency-stop", "Emergency stop done", {
+                title: "Emergency stop?", tone: "danger", confirmLabel: "Stop and close all",
+                message: "Paper trading is paused and every open paper position is closed now at the bid/ask.",
+              })}>
               Emergency stop
             </button>
           </div>

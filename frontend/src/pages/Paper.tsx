@@ -2,6 +2,7 @@ import { Fragment, useState } from "react";
 import { api } from "../lib/api";
 import type { AlertOut, PaperPositionOut, PaperStatus } from "../lib/api";
 import { useApi } from "../lib/useApi";
+import { useConfirm, useToast } from "../components/Dialogs";
 import { Status } from "../components/Status";
 import { PaperEngineCard, RiskStateCard } from "../components/TradingControls";
 
@@ -18,14 +19,18 @@ function today(): string {
 function Detail({ id, onChanged }: { id: string; onChanged: () => void }) {
   const { data, error, reload } = useApi<PaperPositionOut>(`/paper/positions/${id}`);
   const [msg, setMsg] = useState<string | null>(null);
+  const confirm = useConfirm();
+  const toast = useToast();
   if (error) return <p className="error">{error}</p>;
   if (!data) return <p className="muted small">Loading…</p>;
 
   async function close() {
-    if (!window.confirm("Close this paper position now at the current bid/ask?")) return;
+    const ok = await confirm({ title: "Close this paper position?", message: "It is closed now at the current bid/ask.", confirmLabel: "Close position", tone: "warning" });
+    if (!ok) return;
     try {
       await api(`/paper/positions/${id}/close`, { method: "POST" });
       setMsg(null); reload(); onChanged();
+      toast("success", "Paper position closed");
     } catch (e) { setMsg((e as Error).message); }
   }
 

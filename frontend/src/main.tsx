@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AuthProvider, useAuth } from "./lib/auth";
 import { Layout } from "./components/Layout";
+import { DialogProvider } from "./components/Dialogs";
 import { Login } from "./pages/Login";
 import { Health } from "./pages/Health";
 import { Settings } from "./pages/Settings";
@@ -42,7 +43,7 @@ function App() {
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <BrowserRouter>
-      <AuthProvider><App /></AuthProvider>
+      <AuthProvider><DialogProvider><App /></DialogProvider></AuthProvider>
     </BrowserRouter>
   </StrictMode>,
 );
