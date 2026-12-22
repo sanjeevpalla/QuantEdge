@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   CandlestickSeries, createChart, CrosshairMode, HistogramSeries, LineSeries, LineStyle,
   type IChartApi, type IPriceLine, type ISeriesApi, type MouseEventParams, type SeriesType, type Time,
@@ -6,7 +6,6 @@ import {
 } from "lightweight-charts";
 import { api } from "../lib/api";
 import { useApi } from "../lib/useApi";
-import { Status } from "../components/Status";
 import { bollinger, ema, macd, rsi, sma, type Series } from "../lib/indicators";
 
 // ---- constants ---------------------------------------------------------------------------------------------------
@@ -533,47 +532,175 @@ export function Chart() {
           {empty && <div className="tv-overlay">No candles stored for this date and timeframe. Pick an earlier date, or connect FYERS for 1m/3m.</div>}
         </div>
 
-        <aside className="tv-side">
-          <h3>Watchlist</h3>
-          <table className="tv-watch">
-            <thead><tr><th>Symbol</th><th>Last</th><th>Chg</th><th>Chg%</th></tr></thead>
-            <tbody>{watch.map((w) => (
-              <tr key={w.s} className={w.s === symbol ? "sel" : ""} onClick={() => setSymbol(w.s)}>
-                <td>{w.live && <span className="dot" />}{w.s}</td>
-                <td>{fmt(w.last)}</td>
-                <td className={(w.chg ?? 0) >= 0 ? "up" : "down"}>{fmt(w.chg)}</td>
-                <td className={(w.chg ?? 0) >= 0 ? "up" : "down"}>{w.pct === null ? "—" : `${fmt(w.pct)}%`}</td>
-              </tr>
-            ))}</tbody>
-          </table>
-
-          <h3>{symbol} · {day}</h3>
-          {c?.cpr ? (
-            <dl className="tv-dl">
-              {c.today && <><dt>Today</dt><dd>O {c.today.open} · H {c.today.high} · L {c.today.low}</dd></>}
-              <dt>Prev day</dt><dd>H {c.previous_day.high} · L {c.previous_day.low} · C {c.previous_day.close}</dd>
-              <dt>CPR</dt><dd>{c.cpr.bottom} – {c.cpr.top}<br />pivot {c.cpr.pivot}</dd>
-              <dt>CPR width</dt><dd>{Number(c.cpr.width_pct).toFixed(3)}% · {String(c.cpr.class).replace("_", " ").toLowerCase()}{c.cpr.very_wide ? " · very wide" : ""}</dd>
-              <dt>Virgin CPRs</dt><dd>{(c.virgin_cprs ?? []).filter((v: Ctx) => v.eligible).map((v: Ctx) => `${v.session} (${v.age_days}d)`).join(", ") || "none"}</dd>
-              <dt>Open gaps</dt><dd>{(c.gaps?.open_prior ?? []).map((g: Ctx) => `${g.direction} ${g.session} @ ${g.border}`).join(", ") || "none"}</dd>
-              {c.gaps?.today && <><dt>Today's gap</dt><dd>{c.gaps.today.direction} {Number(c.gaps.today.size_pct).toFixed(2)}%{c.gaps.today.filled_at ? " · filled" : " · open"}</dd></>}
-            </dl>
-          ) : <p className="muted small">{c ? "Not enough stored history to build context." : "Loading…"}</p>}
-
-          <h3>Data quality</h3>
-          {meta && (
-            <table className="tv-watch">
-              <thead><tr><th>Date</th><th>From</th><th>History</th></tr></thead>
-              <tbody>{Object.entries(meta.sources).slice(-6).reverse().map(([d, src]) => (
-                <tr key={d}><td>{d}</td><td>{src === "FYERS" ? "history" : "live"}</td>
-                  <td><Status value={(meta.coverage[d] ?? "not fetched").toLowerCase()} /></td></tr>
-              ))}</tbody>
-            </table>
-          )}
-          {c?.data_quality?.length ? <p className="error small">Flags: {c.data_quality.join(", ")}</p> : null}
-          <p className="muted small">Index candles carry no volume. Charts by TradingView Lightweight Charts™.</p>
-        </aside>
+        <SidePanel symbol={symbol} day={day} watch={watch} onPick={setSymbol} c={c} levels={levels}
+          price={lastBar?.close ?? watch.find((w) => w.s === symbol)?.last ?? null}
+          prevClose={quotes.data?.quotes?.[symbol]?.prev_close ?? null} meta={meta} />
       </div>
     </div>
+  );
+}
+
+// ---- right panel ---------------------------------------------------------------------------------------------------
+const NAMES: Record<Sym, string> = {
+  NIFTY: "Nifty 50", BANKNIFTY: "Nifty Bank", FINNIFTY: "Nifty Financial Services", MIDCPNIFTY: "Nifty Midcap Select",
+};
+type WatchRow = { s: Sym; last: number | null; chg: number | null; pct: number | null; live: boolean };
+type Level = ReturnType<typeof levelsFrom>[number];
+const LADDER_GROUPS: Group[] = ["core", "pivots", "day", "virgin", "gaps"];
+const QUALITY_TONE: Record<string, string> = { complete: "ok", partial: "part", empty: "part", failed: "bad" };
+
+function Section({ title, extra, children, open = true }: { title: string; extra?: ReactNode; children: ReactNode; open?: boolean }) {
+  return (
+    <details className="tvp-sec" open={open}>
+      <summary><span>{title}</span>{extra && <span className="tvp-extra">{extra}</span>}</summary>
+      <div className="tvp-body">{children}</div>
+    </details>
+  );
+}
+
+function SidePanel({ symbol, day, watch, onPick, c, levels, price, prevClose, meta }: {
+  symbol: Sym; day: string; watch: WatchRow[]; onPick: (s: Sym) => void; c: Ctx | null; levels: Level[];
+  price: number | null; prevClose: number | null;
+  meta: { sources: Record<string, string>; coverage: Record<string, string> } | null;
+}) {
+  const w = watch.find((x) => x.s === symbol);
+  const upDay = (w?.chg ?? 0) >= 0;
+  const today = c?.today ? { o: Number(c.today.open), h: Number(c.today.high), l: Number(c.today.low) } : null;
+  const rangePos = today && price !== null && today.h > today.l ? Math.min(100, Math.max(0, ((price - today.l) / (today.h - today.l)) * 100)) : null;
+
+  // Ladder: levels sorted high → low, with the reference price slotted in.
+  const ladder = levels.filter((l) => LADDER_GROUPS.includes(l.group)).sort((a, b) => b.price - a.price);
+  const above = price === null ? -1 : ladder.filter((l) => l.price > price).length;
+  const nearestUp = above > 0 ? ladder[above - 1] : null;
+  const nearestDn = above >= 0 && above < ladder.length ? ladder[above] : null;
+  const dist = (p: number) => (price ? ((p - price) / price) * 100 : null);
+
+  const days = meta ? Object.entries(meta.sources).slice(-10) : [];
+  const cprClass = c?.cpr ? String(c.cpr.class).replace("_", " ").toLowerCase() : null;
+
+  return (
+    <aside className="tv-side tvp">
+      <Section title="Watchlist" extra={<span className="tvp-count">{watch.filter((x) => x.live).length} live</span>}>
+        <div className="tvp-watch">
+          {watch.map((x) => {
+            const up = (x.chg ?? 0) >= 0;
+            return (
+              <button key={x.s} className={`tvp-row${x.s === symbol ? " sel" : ""}`} onClick={() => onPick(x.s)}>
+                <span className="tvp-sym">
+                  <b>{x.live && <i className="tvp-live" title="Live" />}{x.s}</b>
+                  <small>{NAMES[x.s]}</small>
+                </span>
+                <span className="tvp-px">
+                  <b>{fmt(x.last)}</b>
+                  <small className={`tvp-chg ${x.chg === null ? "" : up ? "up" : "down"}`}>
+                    {x.chg === null ? "—" : `${up ? "+" : ""}${fmt(x.chg)} · ${up ? "+" : ""}${fmt(x.pct)}%`}
+                  </small>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </Section>
+
+      <div className="tvp-quote">
+        <div className="tvp-q-head">
+          <div><b>{symbol}</b><small>{NAMES[symbol]} · NSE</small></div>
+          <span className={`tvp-tag ${w?.live ? "on" : ""}`}>{w?.live ? "LIVE" : "CLOSE"}</span>
+        </div>
+        <div className="tvp-q-px">
+          <span className="tvp-big">{fmt(w?.last)}</span>
+          {w?.chg !== null && w?.chg !== undefined && (
+            <span className={`tvp-badge ${upDay ? "up" : "down"}`}>{upDay ? "▲" : "▼"} {fmt(Math.abs(w.chg))} ({fmt(Math.abs(w.pct ?? 0))}%)</span>
+          )}
+        </div>
+        {today && (
+          <div className="tvp-range">
+            <div className="tvp-range-bar">
+              <span className="tvp-range-fill" style={{ width: `${rangePos ?? 0}%` }} />
+              {rangePos !== null && <span className="tvp-range-dot" style={{ left: `${rangePos}%` }} />}
+            </div>
+            <div className="tvp-range-lbl"><span>L {fmt(today.l)}</span><span>Day range · {day}</span><span>H {fmt(today.h)}</span></div>
+          </div>
+        )}
+        <div className="tvp-stats">
+          <div><span>Open</span><b>{fmt(today?.o)}</b></div>
+          <div><span>Prev close</span><b>{fmt(prevClose ?? (c?.previous_day ? Number(c.previous_day.close) : null))}</b></div>
+          <div><span>PDH</span><b>{fmt(c?.previous_day ? Number(c.previous_day.high) : null)}</b></div>
+          <div><span>PDL</span><b>{fmt(c?.previous_day ? Number(c.previous_day.low) : null)}</b></div>
+        </div>
+      </div>
+
+      <Section title="Key levels" extra={price !== null ? <span>from {fmt(price)}</span> : undefined}>
+        {ladder.length === 0 ? <p className="muted small">{c ? "Not enough stored history to build levels." : "Loading…"}</p> : (
+          <div className="tvp-ladder">
+            {ladder.map((l, i) => {
+              const d = dist(l.price);
+              const near = l === nearestUp || l === nearestDn;
+              return (
+                <Fragment key={`${l.title}-${i}`}>
+                  {i === above && price !== null && (
+                    <div className="tvp-lvl tvp-ltp"><i /><span>Last price</span><b>{fmt(price)}</b><em /></div>
+                  )}
+                  <div className={`tvp-lvl${near ? " near" : ""}`}>
+                    <i style={{ background: GROUPS[l.group].color }} />
+                    <span>{l.title}</span>
+                    <b>{fmt(l.price)}</b>
+                    <em className={d === null ? "" : d >= 0 ? "up" : "down"}>{d === null ? "" : `${d >= 0 ? "+" : ""}${d.toFixed(2)}%`}</em>
+                  </div>
+                </Fragment>
+              );
+            })}
+            {above === ladder.length && price !== null && (
+              <div className="tvp-lvl tvp-ltp"><i /><span>Last price</span><b>{fmt(price)}</b><em /></div>
+            )}
+          </div>
+        )}
+      </Section>
+
+      <Section title="CPR & structure">
+        {c?.cpr ? (
+          <>
+            <div className="tvp-cpr">
+              <div><span>Width</span><b>{Number(c.cpr.width_pct).toFixed(3)}%</b></div>
+              <span className={`tvp-pill ${cprClass?.includes("narrow") ? "narrow" : cprClass?.includes("wide") ? "wide" : ""}`}>
+                {cprClass}{c.cpr.very_wide ? " · very wide" : ""}
+              </span>
+            </div>
+            <div className="tvp-kv"><span>Virgin CPRs</span>
+              <div className="tvp-chips">{(c.virgin_cprs ?? []).filter((v: Ctx) => v.eligible).map((v: Ctx) => (
+                <span key={v.session} className="tvp-chip">{v.session.slice(5)} · {v.age_days}d</span>
+              ))}{!(c.virgin_cprs ?? []).some((v: Ctx) => v.eligible) && <span className="muted">none</span>}</div>
+            </div>
+            <div className="tvp-kv"><span>Open gaps</span>
+              <div className="tvp-chips">{(c.gaps?.open_prior ?? []).map((g: Ctx) => (
+                <span key={g.session} className={`tvp-chip ${String(g.direction).toLowerCase() === "up" ? "up" : "down"}`}>{g.direction} {g.session.slice(5)} @ {fmt(Number(g.border))}</span>
+              ))}{!(c.gaps?.open_prior ?? []).length && <span className="muted">none</span>}</div>
+            </div>
+            {c.gaps?.today && (
+              <div className="tvp-kv"><span>Today's gap</span>
+                <div>{c.gaps.today.direction} {Number(c.gaps.today.size_pct).toFixed(2)}% · {c.gaps.today.filled_at ? "filled" : "open"}</div>
+              </div>
+            )}
+          </>
+        ) : <p className="muted small">{c ? "Not enough stored history to build context." : "Loading…"}</p>}
+      </Section>
+
+      <Section title="Data quality" open={false} extra={c?.data_quality?.length ? <span className="down">{c.data_quality.length} flag(s)</span> : undefined}>
+        <div className="tvp-days">
+          {days.map(([d, src]) => {
+            const cov = (meta?.coverage[d] ?? "not fetched").toLowerCase();
+            return (
+              <div key={d} className={`tvp-day ${QUALITY_TONE[cov] ?? "none"}`} title={`${d} · ${src === "FYERS" ? "history" : "live"} · ${cov}`}>
+                <i /><span>{d.slice(8)}</span>
+              </div>
+            );
+          })}
+        </div>
+        <div className="tvp-legend"><span><i className="ok" />complete</span><span><i className="part" />partial / empty</span><span><i className="bad" />failed</span><span><i className="none" />not fetched</span></div>
+        {c?.data_quality?.length ? <p className="error small">Flags: {c.data_quality.join(", ")}</p> : null}
+      </Section>
+
+      <p className="tvp-foot">Index candles carry no volume. Charts by TradingView Lightweight Charts™.</p>
+    </aside>
   );
 }
