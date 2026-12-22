@@ -21,6 +21,7 @@ from app.market_data.candles_repo import (
     bar_sources,
     coverage_status,
     daily_aggregates,
+    in_session_clause,
     index_instrument,
     load_bars,
 )
@@ -134,8 +135,16 @@ def candles(underlying: ChartUnderlying, day: date | None = Query(None, alias="d
 def _last_close_before(db: Session, inst_id, before: date) -> tuple[float, str] | None:
     row = db.execute(select(Candle.close, Candle.trading_date).where(
         Candle.instrument_id == inst_id, Candle.timeframe == "5m", Candle.trading_date < before,
-        Candle.source.in_([REST_SOURCE, LIVE_SOURCE])).order_by(Candle.ts.desc()).limit(1)).first()
+        Candle.source.in_([REST_SOURCE, LIVE_SOURCE]), in_session_clause()).order_by(Candle.ts.desc()).limit(1)).first()
     return (float(row[0]), row[1].isoformat()) if row else None
+
+
+def _latest_candle(db: Session, inst_id, upto: date) -> tuple[float, datetime, date] | None:
+    """Newest stored 5m candle on or before `upto`: (close, start ts, trading date)."""
+    row = db.execute(select(Candle.close, Candle.ts, Candle.trading_date).where(
+        Candle.instrument_id == inst_id, Candle.timeframe == "5m", Candle.trading_date <= upto,
+        Candle.source.in_([REST_SOURCE, LIVE_SOURCE]), in_session_clause()).order_by(Candle.ts.desc()).limit(1)).first()
+    return (float(row[0]), row[1], row[2]) if row else None
 
 
 @router.get("/quotes")
@@ -150,18 +159,21 @@ def quotes(db: Session = Depends(get_db), redis: Redis = Depends(get_redis), _: 
         raw = redis.get(f"feed:last:{und}")
         live = json.loads(raw) if raw else None
         tick_at = datetime.fromisoformat(live["exch_ts"]) if live else None
-        if tick_at and tick_at.astimezone(IST).date() == today:
+        candle = _latest_candle(db, inst.id, today)
+        # The tick wins only when it is today's and newer than the latest stored candle's end; after a feed outage
+        # the stored history (e.g. the evening backfill) is the better last price.
+        if tick_at and tick_at.astimezone(IST).date() == today and (
+                candle is None or tick_at >= candle[1] + timedelta(minutes=5)):
             # "live" only while the market is open and the feed ticked in the last two minutes
             live_now = in_regular_session(now_utc()) and (now_utc() - tick_at).total_seconds() < 120
             last, last_ts = float(live["price"]), live["exch_ts"]
             prev = _last_close_before(db, inst.id, today)
         else:
-            latest = _last_close_before(db, inst.id, today + timedelta(days=1))
-            if latest is None:
+            if candle is None:
                 out[und] = None
                 continue
-            last, last_ts, live_now = latest[0], latest[1], False
-            prev = _last_close_before(db, inst.id, date.fromisoformat(latest[1]))
+            last, last_ts, live_now = candle[0], candle[2].isoformat(), False
+            prev = _last_close_before(db, inst.id, candle[2])
         chg = last - prev[0] if prev else None
         out[und] = {"last": last, "last_ts": last_ts, "live": live_now, "prev_close": prev[0] if prev else None,
                     "change": chg, "change_pct": chg / prev[0] * 100 if prev and prev[0] else None}

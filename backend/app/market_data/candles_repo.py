@@ -40,6 +40,12 @@ def load_bars(db: Session, instrument_id: uuid.UUID, start: date, end: date, tim
     return out
 
 
+def in_session_clause():
+    """SQL filter: 5m candles starting inside the regular session (FYERS also prints bars after 15:30)."""
+    t = cast(func.timezone("Asia/Kolkata", Candle.ts), Time)
+    return (t >= SESSION_OPEN) & (t < SESSION_CLOSE)
+
+
 def daily_aggregates(db: Session, instrument_id: uuid.UUID, start: date, end: date) -> list[tuple]:
     """(trading_date, source, open, high, low, close) per session and source, from 5m candles inside 09:15-15:30
     IST, aggregated in the database (chart daily bars over years of history)."""

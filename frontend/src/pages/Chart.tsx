@@ -137,6 +137,23 @@ function useStored<T>(key: string, initial: T): [T, (v: T) => void] {
 }
 
 // ---- component ---------------------------------------------------------------------------------------------------
+const istDate = (t: number) => new Date((t + 19_800) * 1000).toISOString().slice(0, 10);
+
+/** Initial view: the whole latest trading day for intraday timeframes up to 15m; a few sessions or months above. */
+function latestView(bars: Bar[], tf: Tf): { from: number; to: number } {
+  const n = bars.length;
+  const pad = 4;
+  if (tf === "1m" || tf === "3m" || tf === "5m" || tf === "15m") {
+    const last = istDate(bars[n - 1].time);
+    let first = n - 1;
+    while (first > 0 && istDate(bars[first - 1].time) === last) first--;
+    const full = tf === "1m" ? 375 : tf === "3m" ? 125 : tf === "5m" ? 75 : 25; // a full session, so a partial day keeps its scale
+    return { from: Math.min(first, n - 1) - 0.5, to: Math.max(first + full, n + pad) - 0.5 };
+  }
+  const span = tf === "30m" ? 13 * 5 : tf === "1h" ? 7 * 10 : tf === "4h" ? 2 * 40 : 120;
+  return { from: Math.max(0, n - span) - 0.5, to: n + pad - 0.5 };
+}
+
 export function Chart() {
   const [symbol, setSymbol] = useState<Sym>(() => (localStorage.getItem("qe.chart.symbol") as Sym) || "NIFTY");
   const [tf, setTf] = useState<Tf>(() => (localStorage.getItem("qe.chart.tf") as Tf) || "5m");
@@ -174,6 +191,7 @@ export function Chart() {
   const trendSeries = useRef<ISeriesApi<"Line">[]>([]);
   const barsRef = useRef<Bar[]>([]);
   barsRef.current = bars;
+  const fitPending = useRef(true);
 
   useEffect(() => {
     if (!box.current) return;
@@ -205,16 +223,13 @@ export function Chart() {
     let cancelled = false;
     setBars([]); setMeta(null); setError(null); setLoading(true);
     shownFirst.current = null;
+    fitPending.current = true;
     setHover(null);
     chart.current?.panes().forEach((_, i) => chart.current?.priceScale("right", i).applyOptions({ autoScale: true }));
     load(day, TF_DAYS[tf]).then((r) => {
       if (cancelled) return;
       setBars(r.candles.map(toBar));
       setMeta({ firstDate: r.first_date, sources: r.sources, coverage: r.coverage });
-      setTimeout(() => {
-        const ts = chart.current?.timeScale();
-        if (ts && r.candles.length) ts.setVisibleLogicalRange({ from: Math.max(0, r.candles.length - 150), to: r.candles.length + 8 });
-      }, 0);
     }).catch((e: Error) => !cancelled && setError(e.message)).finally(() => !cancelled && setLoading(false));
     if (!live) return () => { cancelled = true; };
     const id = setInterval(() => {
@@ -230,7 +245,7 @@ export function Chart() {
     const ts = chart.current?.timeScale();
     if (!ts || !meta) return;
     const onRange = (r: { from: number; to: number } | null) => {
-      if (!r || r.from > 10 || olderLoading.current || exhausted.current) return;
+      if (!r || r.from > 10 || fitPending.current || olderLoading.current || exhausted.current) return;
       olderLoading.current = true;
       const before = new Date(Date.parse(meta.firstDate) - 86400_000).toISOString().slice(0, 10);
       load(before, TF_DAYS[tf]).then((res) => {
@@ -287,12 +302,20 @@ export function Chart() {
     }
     const range = ts.getVisibleLogicalRange();
     s.setData(data);
+    if (fitPending.current) {
+      // a fresh load (page open, index, timeframe or date change): show the latest trading day in the data
+      if (!data.length) return;
+      fitPending.current = false;
+      shownFirst.current = bars[0].time;
+      ts.setVisibleLogicalRange(latestView(bars, tf));
+      return;
+    }
     // older history was prepended: keep the same bars in view
     const prevFirst = shownFirst.current;
     const added = prevFirst === null ? 0 : bars.findIndex((b) => b.time === prevFirst);
     if (range && added > 0) ts.setVisibleLogicalRange({ from: range.from + added, to: range.to + added });
     shownFirst.current = bars[0]?.time ?? null;
-  }, [bars]);
+  }, [bars]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- indicators (recomputed at most twice a second while ticks arrive)
   const [indBars, setIndBars] = useState<Bar[]>([]);
