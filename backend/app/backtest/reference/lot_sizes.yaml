@@ -58,9 +58,9 @@ BANKNIFTY:
   - from_expiry: 2020-07-30   # first monthly with the revised lot; the July 2020 weeklies kept 20
     lot_size: 25
     source: >-
-      NSE circular FAOP44039 (2020, linked by brokers; not read here): BANKNIFTY 20 -> 25 for contracts expiring
-      on or after 30 Jul 2020; the 2, 9, 16 and 23 Jul 2020 weeklies keep 20 (Zerodha bulletin 259066, 26 Jun
-      2020, with its expiry table; TradingQnA 82105).
+      NSE circular NSE/FAOP/44039 (31 Mar 2020): BANKNIFTY 20 -> 25, an upward revision applied only from the
+      July 2020 expiry; May and June 2020 contracts keep 20. The 2, 9, 16 and 23 Jul 2020 weeklies keep 20
+      (Zerodha bulletin 259066, 26 Jun 2020, with its expiry table).
   - from_expiry: 2023-07-27   # July 2023 monthly; the July 2023 weeklies kept 25
     lot_size: 15
     source: >-
@@ -90,3 +90,50 @@ BANKNIFTY:
     source: >-
       NSE circular NSE/FAOP/70616 (3 Oct 2025): BANKNIFTY 35 -> 30, first applied to the January 2026
       monthly contract. Confirmed by the FYERS symbol master archived 2026-12 (lot 30).
+FINNIFTY:
+  - from_expiry: 2021-01-11   # derivatives launched 11 Jan 2021
+    lot_size: 40
+    source: >-
+      Launch lot 40 (Zerodha bulletin 280628, 10 Jan 2021); unchanged by NSE/FAOP/47854 (31 Mar 2021) and
+      NSE/FAOP/56233 (31 Mar 2023); 40 in NSE's Oct 2022 lot list.
+  - from_expiry: 2024-07-30   # first monthly with the revised lot; weeklies up to 2024-07-23 kept 40
+    lot_size: 25
+    source: >-
+      NSE circular NSE/FAOP/61415 (2 Apr 2024): FINNIFTY 40 -> 25. Monthlies of 30 Apr, 28 May and 25 Jun 2024
+      and weeklies up to 23 Jul 2024 keep 40; first monthly with 25 is 30 Jul 2024, first weekly 6 Aug 2024.
+  - from_expiry: 2025-02-25   # first monthly with the revised lot (monthly only from Nov 2024)
+    lot_size: 65
+    source: >-
+      NSE circular NSE/FAOP/64625 (18 Oct 2024): FINNIFTY 25 -> 65 for contracts introduced from 20 Nov 2024;
+      last monthly with 25 is 28 Jan 2025, first with 65 is 25 Feb 2025 (annexure). Unchanged by NSE/FAOP/67372.
+  - from_expiry: 2026-01-27   # first monthly with the revised lot
+    lot_size: 60
+    source: >-
+      NSE circular NSE/FAOP/70616 (3 Oct 2025): FINNIFTY 65 -> 60; last monthly with 65 is 30 Dec 2025, first
+      with 60 is 27 Jan 2026 (annexure). Confirmed by the FYERS symbol master of 2026-12-22 (lot 60).
+MIDCPNIFTY:
+  - from_expiry: 2022-01-24   # derivatives launched 24 Jan 2022
+    lot_size: 75
+    source: >-
+      NSE circular NSE/FAOP/50968 (Jan 2022, launch of Nifty Midcap Select derivatives): contract size 75;
+      unchanged by NSE/FAOP/56233 (31 Mar 2023); 75 in NSE's Oct 2022 lot list.
+  - from_expiry: 2024-07-29   # first monthly with the revised lot; weeklies up to 2024-07-22 kept 75
+    lot_size: 50
+    source: >-
+      NSE circular NSE/FAOP/61415 (2 Apr 2024): MIDCPNIFTY 75 -> 50. Monthlies of 29 Apr, 27 May and 24 Jun 2024
+      and weeklies up to 22 Jul 2024 keep 75; first monthly with 50 is 29 Jul 2024, first weekly 5 Aug 2024.
+  - from_expiry: 2025-02-24   # first monthly with the revised lot (monthly only from Nov 2024)
+    lot_size: 120
+    source: >-
+      NSE circular NSE/FAOP/64625 (18 Oct 2024): MIDCPNIFTY 50 -> 120 for contracts introduced from 20 Nov
+      2024; last monthly with 50 is 27 Jan 2025, first with 120 is 24 Feb 2025 (annexure).
+  - from_expiry: 2025-07-31   # first monthly with the revised lot; Apr-Jun 2025 monthlies kept 120
+    lot_size: 140
+    source: >-
+      NSE circular NSE/FAOP/67372 (28 Mar 2025): MIDCPNIFTY 120 -> 140; monthlies of 24 Apr, 29 May and
+      26 Jun 2025 keep 120 (no quarterly clause for this index); first monthly with 140 is 31 Jul 2025.
+  - from_expiry: 2026-01-27   # first monthly with the revised lot
+    lot_size: 120
+    source: >-
+      NSE circular NSE/FAOP/70616 (3 Oct 2025): MIDCPNIFTY 140 -> 120; last monthly with 140 is 30 Dec 2025,
+      first with 120 is 27 Jan 2026 (annexure). Confirmed by the FYERS symbol master of 2026-12-22 (lot 120).

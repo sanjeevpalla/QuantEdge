@@ -14,7 +14,9 @@ def test_parse_index_tick():
 
 def test_non_index_or_incomplete_messages_ignored():
     assert parse_index_tick({"type": "sf", "symbol": "NSE:NIFTY50-INDEX", "ltp": 1, "exch_feed_time": 1}) is None
-    assert parse_index_tick({"type": "if", "symbol": "NSE:FINNIFTY-INDEX", "ltp": 1, "exch_feed_time": 1}) is None
+    assert parse_index_tick({"type": "if", "symbol": "NSE:NIFTYIT-INDEX", "ltp": 1, "exch_feed_time": 1}) is None
+    fin = {"type": "if", "symbol": "NSE:FINNIFTY-INDEX", "ltp": 1, "exch_feed_time": 1}
+    assert parse_index_tick(fin)[0] == "FINNIFTY"  # streamed for the chart
     assert parse_index_tick({"type": "if", "symbol": "NSE:NIFTY50-INDEX", "exch_feed_time": 1}) is None
     assert parse_index_tick({"type": "cn", "message": "Authentication done"}) is None
 

@@ -5,15 +5,18 @@ import uuid
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import Time, cast, func, select
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm import Session
 
 from app.context.bars import Bar, session_bounds
+from app.core.clock import SESSION_CLOSE, SESSION_OPEN
 from app.db.models import Candle, DataCoverage, Instrument
 
 REST_SOURCE = "FYERS"
 LIVE_SOURCE = "FYERS_WS"
-INDEX_KEYS = {"NIFTY": "NSE:NIFTY:INDEX", "BANKNIFTY": "NSE:BANKNIFTY:INDEX"}
+INDEX_KEYS = {"NIFTY": "NSE:NIFTY:INDEX", "BANKNIFTY": "NSE:BANKNIFTY:INDEX", "FINNIFTY": "NSE:FINNIFTY:INDEX",
+              "MIDCPNIFTY": "NSE:MIDCPNIFTY:INDEX"}
 
 
 def index_instrument(db: Session, underlying: str) -> Instrument | None:
@@ -35,6 +38,23 @@ def load_bars(db: Session, instrument_id: uuid.UUID, start: date, end: date, tim
         sources = by_day[d]
         out += sources.get(REST_SOURCE) or sources.get(LIVE_SOURCE, [])
     return out
+
+
+def daily_aggregates(db: Session, instrument_id: uuid.UUID, start: date, end: date) -> list[tuple]:
+    """(trading_date, source, open, high, low, close) per session and source, from 5m candles inside 09:15-15:30
+    IST, aggregated in the database (chart daily bars over years of history)."""
+    local = func.timezone("Asia/Kolkata", Candle.ts)
+    t = cast(local, Time)
+    rows = db.execute(select(
+        Candle.trading_date, Candle.source,
+        func.array_agg(aggregate_order_by(Candle.open, Candle.ts))[1], func.max(Candle.high), func.min(Candle.low),
+        func.array_agg(aggregate_order_by(Candle.close, Candle.ts.desc()))[1],
+    ).where(
+        Candle.instrument_id == instrument_id, Candle.timeframe == "5m", Candle.trading_date >= start,
+        Candle.trading_date <= end, Candle.source.in_([REST_SOURCE, LIVE_SOURCE]),
+        t >= SESSION_OPEN, t < SESSION_CLOSE,
+    ).group_by(Candle.trading_date, Candle.source))
+    return [tuple(r) for r in rows]
 
 
 def bar_sources(db: Session, instrument_id: uuid.UUID, start: date, end: date) -> dict[str, str]:

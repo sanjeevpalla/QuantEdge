@@ -100,6 +100,10 @@ def cmd_backfill(args: argparse.Namespace) -> None:
             print(json.dumps(r))
 
 
+# history downloads accept the research-only indices too; trading commands stay NIFTY/BANKNIFTY
+DATA_UNDERLYINGS = ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"]
+
+
 def cmd_futures_backfill(args: argparse.Namespace) -> None:
     from datetime import timedelta
 
@@ -284,18 +288,18 @@ def main(argv: list[str] | None = None) -> None:
     b.add_argument("--days", type=int, default=150, help="calendar days back from yesterday")
     b.add_argument("--start", help="first date (YYYY-MM-DD); overrides --days")
     ob = sub.add_parser("options-backfill", help="bulk download option candles for backtests (coverage-aware)")
-    ob.add_argument("--underlying", nargs="+", default=["NIFTY"], choices=["NIFTY", "BANKNIFTY"])
+    ob.add_argument("--underlying", nargs="+", default=["NIFTY"], choices=DATA_UNDERLYINGS)
     ob.add_argument("--start", required=True)
     ob.add_argument("--end", help="default: yesterday")
     ob.add_argument("--expiries", type=int, default=2, help="nearest listed expiries per day")
     ob.add_argument("--strikes", type=int, default=10, help="strikes beyond the day's low and high, each side")
     ob.set_defaults(func=cmd_options_backfill)
     fb = sub.add_parser("futures-backfill", help="bulk download index futures candles (coverage-aware)")
-    fb.add_argument("--underlying", nargs="+", default=["NIFTY", "BANKNIFTY"], choices=["NIFTY", "BANKNIFTY"])
+    fb.add_argument("--underlying", nargs="+", default=["NIFTY", "BANKNIFTY"], choices=DATA_UNDERLYINGS)
     fb.add_argument("--start", required=True)
     fb.add_argument("--end", help="default: yesterday")
     fb.set_defaults(func=cmd_futures_backfill)
-    b.add_argument("--underlying", nargs="+", default=["NIFTY", "BANKNIFTY"])
+    b.add_argument("--underlying", nargs="+", default=["NIFTY", "BANKNIFTY"], choices=DATA_UNDERLYINGS)
     b.set_defaults(func=cmd_backfill)
     c = sub.add_parser("context", help="build and store the market context for a date")
     c.add_argument("--date", help="YYYY-MM-DD (default: today IST)")

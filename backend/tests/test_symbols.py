@@ -16,7 +16,7 @@ CM = b"""101000000026000,NIFTY50-INDEX,10,0,0.05,,0915-1540|1815-1915:,2026-12-1
 """
 
 
-def test_parse_fo_keeps_only_nifty_and_banknifty():
+def test_parse_fo_keeps_the_supported_indices():
     specs, total = parse_master(FO)
     assert total == 4
     keys = {s.contract_key for s in specs}
@@ -24,8 +24,9 @@ def test_parse_fo_keeps_only_nifty_and_banknifty():
         "NSE:BANKNIFTY:FUT:2026-12-29",
         "NSE:NIFTY:OPT:2026-12-22:20000:CE",
         "NSE:BANKNIFTY:OPT:2026-12-29:69400:PE",
+        "NSE:FINNIFTY:OPT:2026-12-22:20000:CE",  # research data since 2026-12-22
     }
-    nifty = next(s for s in specs if s.option_type == "CE")
+    nifty = next(s for s in specs if s.option_type == "CE" and s.underlying == "NIFTY")
     assert nifty.lot_size == 65
     assert nifty.tick_size == Decimal("0.05")
     assert nifty.expiry == date(2026, 12, 22)  # epoch is 15:30 IST on expiry day

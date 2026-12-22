@@ -26,8 +26,10 @@ SEGMENT_URLS = {
     "NSE_FO": "https://public.fyers.in/sym_details/NSE_FO.csv",
     "NSE_CM": "https://public.fyers.in/sym_details/NSE_CM.csv",
 }
-UNDERLYINGS = {"NIFTY", "BANKNIFTY"}
-INDEX_SYMBOLS = {"NSE:NIFTY50-INDEX": "NIFTY", "NSE:NIFTYBANK-INDEX": "BANKNIFTY"}
+# FINNIFTY and MIDCPNIFTY are stored for research data (2026-12-22); strategies and paper trading use NIFTY/BANKNIFTY.
+UNDERLYINGS = {"NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"}
+INDEX_SYMBOLS = {"NSE:NIFTY50-INDEX": "NIFTY", "NSE:NIFTYBANK-INDEX": "BANKNIFTY", "NSE:FINNIFTY-INDEX": "FINNIFTY",
+                 "NSE:MIDCPNIFTY-INDEX": "MIDCPNIFTY"}
 EXPECTED_COLUMNS = 21
 
 

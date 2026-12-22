@@ -18,7 +18,8 @@ from app.market_data.ingest import ingest_range
 from app.market_data.instruments import get_or_create
 
 log = logging.getLogger(__name__)
-SPOT_SYMBOLS = {"NIFTY": "NSE:NIFTY50-INDEX", "BANKNIFTY": "NSE:NIFTYBANK-INDEX"}
+SPOT_SYMBOLS = {"NIFTY": "NSE:NIFTY50-INDEX", "BANKNIFTY": "NSE:NIFTYBANK-INDEX", "FINNIFTY": "NSE:FINNIFTY-INDEX",
+                "MIDCPNIFTY": "NSE:MIDCPNIFTY-INDEX"}
 
 
 def history_client(db: Session, settings: Settings) -> FyersHistoryClient | None:

@@ -139,7 +139,12 @@ def contract_symbols(
                     ExpiredContractList.provider == PROVIDER,
                 )
             ).first()
-    return strikes_from_symbols(und, expiry, monthly, row.symbols) if row else {}
+    if row is None:
+        return {}
+    out = strikes_from_symbols(und, expiry, monthly, row.symbols)
+    # The provider's calendar sometimes flags weeklies as futures (monthly) expiries (FINNIFTY in 2021), so the
+    # symbols use the other format: fall back to it rather than lose the expiry.
+    return out or strikes_from_symbols(und, expiry, not monthly, row.symbols)
 
 
 def ensure_option_day(

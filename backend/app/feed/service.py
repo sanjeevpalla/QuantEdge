@@ -5,6 +5,7 @@ Runs as its own container (`marketfeed`). Behaviour:
 - Index ticks feed the candle builder; finished candles are stored (source FYERS_WS) and published to the
   Redis stream `stream:candles`.
 - Feed state, last prices and stale/missing-candle events are written to Redis and `system_events`.
+- Every index tick is also published on the Redis channel `ticks` for the dashboard's live chart.
 - If the SDK gives up reconnecting, the outer loop starts a new connection with back-off.
 """
 
@@ -33,7 +34,11 @@ from app.settings.service import get_active
 
 log = logging.getLogger("marketfeed")
 
-SYMBOLS = {"NSE:NIFTY50-INDEX": "NIFTY", "NSE:NIFTYBANK-INDEX": "BANKNIFTY"}
+SYMBOLS = {"NSE:NIFTY50-INDEX": "NIFTY", "NSE:NIFTYBANK-INDEX": "BANKNIFTY", "NSE:FINNIFTY-INDEX": "FINNIFTY",
+           "NSE:MIDCPNIFTY-INDEX": "MIDCPNIFTY"}
+# Indices streamed for the chart and stored as live candles even when no strategy trades them.
+CHART_UNDERLYINGS = ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY")
+TICKS_CHANNEL = "ticks"
 RUN_FROM, RUN_UNTIL = dtime(9, 0), dtime(15, 40)
 SESSION_OPEN, SESSION_CLOSE = dtime(9, 15), dtime(15, 30)
 STREAM = "stream:candles"
@@ -76,7 +81,8 @@ class FeedService:
             self.grace = cfg.context.candle_finalization_grace_seconds
             self.stale_after = cfg.context.feed_stale_seconds
             self.underlyings = list(cfg.market.underlyings)
-            for und in self.underlyings:
+            self.watched = list(dict.fromkeys([*self.underlyings, *CHART_UNDERLYINGS]))
+            for und in self.watched:
                 inst = index_instrument(db, und)
                 if inst:
                     self.instruments[und] = inst.id
@@ -103,10 +109,11 @@ class FeedService:
             self.builder.on_tick(und, price, ts)
             self.last_tick = now_utc()
         self.redis.set(f"feed:last:{und}", json.dumps({"price": str(price), "exch_ts": ts.isoformat()}), ex=86400)
+        self.redis.publish(TICKS_CHANNEL, json.dumps({"u": und, "p": float(price), "t": int(ts.timestamp())}))
 
     def on_connect(self) -> None:
         self.connected = True
-        self.socket.subscribe(symbols=[s for s, u in SYMBOLS.items() if u in self.underlyings],
+        self.socket.subscribe(symbols=[s for s, u in SYMBOLS.items() if u in self.watched],
                               data_type="SymbolUpdate")
         self.event("FEED_CONNECTED", "INFO", "FYERS data socket connected and subscribed")
 

@@ -42,6 +42,13 @@ def test_lot_sizes_are_dated_by_expiry_and_unknown_before_the_first_entry():
     assert lot_size("BANKNIFTY", date(2020, 7, 23)) == 20 and lot_size("BANKNIFTY", date(2018, 11, 1)) == 20
     assert lot_size("BANKNIFTY", date(2018, 10, 25)) == 40 and lot_size("BANKNIFTY", date(2018, 10, 11)) == 40
     assert lot_size("BANKNIFTY", date(2018, 10, 4)) is None  # before the first entry
+    assert lot_size("FINNIFTY", date(2021, 1, 14)) == 40 and lot_size("FINNIFTY", date(2024, 7, 23)) == 40
+    assert lot_size("FINNIFTY", date(2024, 7, 30)) == 25 and lot_size("FINNIFTY", date(2025, 1, 28)) == 25
+    assert lot_size("FINNIFTY", date(2025, 2, 25)) == 65 and lot_size("FINNIFTY", date(2026, 1, 27)) == 60
+    assert lot_size("FINNIFTY", date(2020, 12, 31)) is None
+    assert lot_size("MIDCPNIFTY", date(2022, 1, 25)) == 75 and lot_size("MIDCPNIFTY", date(2024, 7, 29)) == 50
+    assert lot_size("MIDCPNIFTY", date(2025, 2, 24)) == 120 and lot_size("MIDCPNIFTY", date(2025, 6, 26)) == 120
+    assert lot_size("MIDCPNIFTY", date(2025, 7, 31)) == 140 and lot_size("MIDCPNIFTY", date(2026, 1, 27)) == 120
     assert contract_info("NIFTY", date(2018, 9, 27), D(25000), "CE", "X") is None
 
 
@@ -471,3 +478,12 @@ def test_futures_backfill_covers_each_contract_life_and_stops_at_the_daily_limit
     assert calls[1] == ("NSE:NIFTY24FEBFUT", e2 - timedelta(days=data.FUTURES_LIFE_DAYS), e2)
     assert calls[2][2] == date(2024, 3, 15)  # clipped to the requested end
     assert out["requests"] == 2 and "requests/day" in out["stopped"]
+
+
+def test_weekly_symbols_parse_even_when_the_calendar_flags_the_expiry_monthly():
+    from app.backtest.data import contract_symbols
+    syms = ["NSE:FINNIFTY2111412500CE", "NSE:FINNIFTY2111412500PE"]
+    row = SimpleNamespace(symbols=syms)
+    db = SimpleNamespace(scalars=lambda q: SimpleNamespace(first=lambda: row))
+    out = contract_symbols(db, None, "FINNIFTY", date(2021, 1, 14), True, date(2026, 12, 22))
+    assert out == {(D(12500), "CE"): syms[0], (D(12500), "PE"): syms[1]}

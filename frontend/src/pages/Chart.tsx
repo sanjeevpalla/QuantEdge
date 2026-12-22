@@ -1,31 +1,86 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  CandlestickSeries, createChart, LineStyle,
-  type IChartApi, type IPriceLine, type ISeriesApi, type UTCTimestamp,
+  CandlestickSeries, createChart, CrosshairMode, HistogramSeries, LineSeries, LineStyle,
+  type IChartApi, type IPriceLine, type ISeriesApi, type MouseEventParams, type SeriesType, type Time,
+  type UTCTimestamp,
 } from "lightweight-charts";
+import { api } from "../lib/api";
 import { useApi } from "../lib/useApi";
 import { Status } from "../components/Status";
+import { bollinger, ema, macd, rsi, sma, type Series } from "../lib/indicators";
 
-type Underlying = "NIFTY" | "BANKNIFTY";
+// ---- constants ---------------------------------------------------------------------------------------------------
+const SYMBOLS = ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"] as const;
+type Sym = (typeof SYMBOLS)[number];
+const TFS = ["1m", "3m", "5m", "15m", "30m", "1h", "1D"] as const;
+type Tf = (typeof TFS)[number];
+const TF_MINUTES: Record<Tf, number> = { "1m": 1, "3m": 3, "5m": 5, "15m": 15, "30m": 30, "1h": 60, "1D": 0 };
+const TF_DAYS: Record<Tf, number> = { "1m": 2, "3m": 3, "5m": 5, "15m": 15, "30m": 30, "1h": 60, "1D": 400 };
+
+const IST_OFFSET = 330 * 60; // the chart library shows UTC; shift so the axis reads IST
+const SESSION_OPEN = (9 * 60 + 15) * 60;
+const SESSION_CLOSE = (15 * 60 + 30) * 60;
+const todayIst = () => new Date(Date.now() + IST_OFFSET * 1000).toISOString().slice(0, 10);
+
+const THEME = {
+  bg: "#131722", panel: "#1e222d", line: "#2a2e39", text: "#d1d4dc", muted: "#787b86",
+  up: "#089981", down: "#f23645", blue: "#2962ff",
+};
+
+const INDICATORS = {
+  ema9: { label: "EMA 9", color: "#2962ff" },
+  ema21: { label: "EMA 21", color: "#ff9800" },
+  sma50: { label: "SMA 50", color: "#e91e63" },
+  bb: { label: "Bollinger Bands 20, 2", color: "#2196f3" },
+  rsi: { label: "RSI 14", color: "#7e57c2" },
+  macd: { label: "MACD 12, 26, 9", color: "#2962ff" },
+} as const;
+type Ind = keyof typeof INDICATORS;
+
+const GROUPS = {
+  core: { label: "PDH / PDL / CPR", color: "#5b9cf6" },
+  pivots: { label: "Daily pivots", color: "#f0b90b" },
+  weekly: { label: "Weekly pivots", color: "#b388ff" },
+  virgin: { label: "Virgin CPRs", color: "#26c6da" },
+  gaps: { label: "Open gaps", color: "#ff7043" },
+  day: { label: "Day high / low", color: "#9598a1" },
+} as const;
+type Group = keyof typeof GROUPS;
+
+type Tool = "cursor" | "hline" | "trend";
+interface Bar { time: number; open: number; high: number; low: number; close: number }
 interface CandlesOut {
   candles: { ts: string; open: number; high: number; low: number; close: number }[];
+  first_date: string;
   sources: Record<string, string>;
   coverage: Record<string, string>;
 }
+interface Quote { last: number; last_ts: string; live: boolean; prev_close: number | null; change: number | null; change_pct: number | null }
+interface Drawings { hlines: number[]; trends: { t1: number; p1: number; t2: number; p2: number }[] }
 type Ctx = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-const IST_OFFSET = 330 * 60; // the chart library shows UTC; shift so the axis reads IST
-const todayIst = () => new Date(Date.now() + IST_OFFSET * 1000).toISOString().slice(0, 10);
+// ---- helpers -----------------------------------------------------------------------------------------------------
+const toBar = (b: CandlesOut["candles"][number]): Bar =>
+  ({ time: Date.parse(b.ts) / 1000 + IST_OFFSET, open: b.open, high: b.high, low: b.low, close: b.close });
 
-const GROUPS = {
-  core: { label: "PDH / PDL / CPR", color: "#1f5fbf" },
-  pivots: { label: "Daily pivots", color: "#8a5a00" },
-  weekly: { label: "Weekly pivots", color: "#7a4cc2" },
-  virgin: { label: "Virgin CPRs", color: "#0f7d6e" },
-  gaps: { label: "Open gaps", color: "#b42318" },
-  day: { label: "Day high / low", color: "#475467" },
-} as const;
-type Group = keyof typeof GROUPS;
+/** Chart-time start of the bar a tick at `epoch` (UTC seconds) belongs to; null outside the session. */
+function bucketOf(epoch: number, tf: Tf): number | null {
+  const local = epoch + IST_OFFSET;
+  const midnight = Math.floor(local / 86400) * 86400;
+  const sec = local - midnight;
+  if (sec < SESSION_OPEN || sec >= SESSION_CLOSE) return null;
+  const open = midnight + SESSION_OPEN;
+  const n = TF_MINUTES[tf] * 60;
+  return n === 0 ? open : open + Math.floor((local - open) / n) * n;
+}
+
+/** Older bars kept, `fresh` replaces its own span, live-built bars after it kept. */
+function merge(old: Bar[], fresh: Bar[]): Bar[] {
+  if (!fresh.length) return old;
+  const first = fresh[0].time;
+  const last = fresh[fresh.length - 1].time;
+  return [...old.filter((b) => b.time < first), ...fresh, ...old.filter((b) => b.time > last)];
+}
 
 function levelsFrom(ctx: Ctx | null): { group: Group; title: string; price: number; style?: LineStyle }[] {
   if (!ctx) return [];
@@ -60,110 +115,431 @@ function levelsFrom(ctx: Ctx | null): { group: Group; title: string; price: numb
   return out.filter((l) => Number.isFinite(l.price));
 }
 
-export function Chart() {
-  const [underlying, setUnderlying] = useState<Underlying>("NIFTY");
-  const [day, setDay] = useState(todayIst());
-  const [days, setDays] = useState(1);
-  const [shown, setShown] = useState<Record<Group, boolean>>({ core: true, pivots: true, weekly: false, virgin: true, gaps: true, day: true });
-  const live = day === todayIst();
-  const candles = useApi<CandlesOut>(`/market/candles?underlying=${underlying}&date=${day}&days=${days}`, live ? 30_000 : undefined);
-  const ctx = useApi<Ctx>(`/market/context?underlying=${underlying}&date=${day}&intraday=true`, live ? 60_000 : undefined);
+const fmt = (v: number | null | undefined, d = 2) =>
+  v === null || v === undefined || !Number.isFinite(v) ? "—" : v.toLocaleString("en-IN", { minimumFractionDigits: d, maximumFractionDigits: d });
 
+const drawingsKey = (s: Sym, tf: Tf) => `qe.drawings.${s}.${tf}`;
+function loadDrawings(s: Sym, tf: Tf): Drawings {
+  try {
+    const d = JSON.parse(localStorage.getItem(drawingsKey(s, tf)) ?? "");
+    return { hlines: d.hlines ?? [], trends: d.trends ?? [] };
+  } catch { return { hlines: [], trends: [] }; }
+}
+const lineData = (bars: Bar[], vals: Series) =>
+  bars.flatMap((b, i) => (vals[i] === null ? [] : [{ time: b.time as UTCTimestamp, value: vals[i] as number }]));
+
+function useStored<T>(key: string, initial: T): [T, (v: T) => void] {
+  const [v, setV] = useState<T>(() => {
+    try { const s = localStorage.getItem(key); return s ? { ...initial, ...JSON.parse(s) } : initial; } catch { return initial; }
+  });
+  return [v, (nv: T) => { setV(nv); localStorage.setItem(key, JSON.stringify(nv)); }];
+}
+
+// ---- component ---------------------------------------------------------------------------------------------------
+export function Chart() {
+  const [symbol, setSymbol] = useState<Sym>(() => (localStorage.getItem("qe.chart.symbol") as Sym) || "NIFTY");
+  const [tf, setTf] = useState<Tf>(() => (localStorage.getItem("qe.chart.tf") as Tf) || "5m");
+  const [day, setDay] = useState(todayIst());
+  const [inds, setInds] = useStored<Record<Ind, boolean>>("qe.chart.indicators",
+    { ema9: false, ema21: false, sma50: false, bb: false, rsi: false, macd: false });
+  const [shown, setShown] = useStored<Record<Group, boolean>>("qe.chart.levels",
+    { core: true, pivots: true, weekly: false, virgin: true, gaps: true, day: true });
+  const [menu, setMenu] = useState<"ind" | "lvl" | null>(null);
+  const [tool, setTool] = useState<Tool>("cursor");
+  const [drawings, setDrawings] = useState<Drawings>(() => loadDrawings(symbol, tf));
+  const [bars, setBars] = useState<Bar[]>([]);
+  const [meta, setMeta] = useState<{ firstDate: string; sources: Record<string, string>; coverage: Record<string, string> } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [hover, setHover] = useState<Bar | null>(null);
+  const [streamOk, setStreamOk] = useState(false);
+  const [ticks, setTicks] = useState<Record<string, { p: number; t: number }>>({});
+
+  const live = day === todayIst();
+  const quotes = useApi<{ quotes: Record<string, Quote | null> }>("/market/quotes", 60_000);
+  const ctx = useApi<Ctx>(`/market/context?underlying=${symbol}&date=${day}&intraday=true`, live ? 60_000 : undefined);
+
+  useEffect(() => { localStorage.setItem("qe.chart.symbol", symbol); localStorage.setItem("qe.chart.tf", tf); }, [symbol, tf]);
+  useEffect(() => { setDrawings(loadDrawings(symbol, tf)); }, [symbol, tf]);
+  const saveDrawings = (d: Drawings) => { setDrawings(d); localStorage.setItem(drawingsKey(symbol, tf), JSON.stringify(d)); };
+
+  // ---- chart objects
   const box = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
-  const series = useRef<ISeriesApi<"Candlestick"> | null>(null);
-  const lines = useRef<IPriceLine[]>([]);
+  const candles = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const indSeries = useRef<ISeriesApi<SeriesType>[]>([]);
+  const levelLines = useRef<IPriceLine[]>([]);
+  const drawLines = useRef<IPriceLine[]>([]);
+  const trendSeries = useRef<ISeriesApi<"Line">[]>([]);
+  const barsRef = useRef<Bar[]>([]);
+  barsRef.current = bars;
 
   useEffect(() => {
     if (!box.current) return;
     const c = createChart(box.current, {
       autoSize: true,
-      layout: { background: { color: "#ffffff" }, textColor: "#344054", fontSize: 12 },
-      grid: { vertLines: { color: "#f2f4f7" }, horzLines: { color: "#f2f4f7" } },
-      timeScale: { timeVisible: true, secondsVisible: false, borderColor: "#e4e7ec" },
-      rightPriceScale: { borderColor: "#e4e7ec" },
+      layout: { background: { color: THEME.bg }, textColor: THEME.text, fontSize: 12, panes: { separatorColor: THEME.line } },
+      grid: { vertLines: { color: "#1f2330" }, horzLines: { color: "#1f2330" } },
+      crosshair: { mode: CrosshairMode.Normal, vertLine: { color: "#758696", labelBackgroundColor: "#363a45" },
+        horzLine: { color: "#758696", labelBackgroundColor: "#363a45" } },
+      timeScale: { timeVisible: true, secondsVisible: false, borderColor: THEME.line, rightOffset: 8 },
+      rightPriceScale: { borderColor: THEME.line },
     });
-    series.current = c.addSeries(CandlestickSeries, {
-      upColor: "#137a3f", downColor: "#b42318", borderVisible: false, wickUpColor: "#137a3f", wickDownColor: "#b42318",
+    candles.current = c.addSeries(CandlestickSeries, {
+      upColor: THEME.up, downColor: THEME.down, borderVisible: false, wickUpColor: THEME.up, wickDownColor: THEME.down,
+    });
+    c.subscribeCrosshairMove((p: MouseEventParams<Time>) => {
+      const d = candles.current && p.seriesData.get(candles.current);
+      setHover(d && "open" in d ? { time: p.time as number, open: d.open, high: d.high, low: d.low, close: d.close } : null);
     });
     chart.current = c;
-    return () => { c.remove(); chart.current = null; series.current = null; lines.current = []; };
+    return () => { c.remove(); chart.current = null; candles.current = null; indSeries.current = []; trendSeries.current = []; };
   }, []);
 
-  useEffect(() => {
-    if (!series.current || !candles.data) return;
-    series.current.setData(candles.data.candles.map((b) => ({
-      time: (Date.parse(b.ts) / 1000 + IST_OFFSET) as UTCTimestamp, open: b.open, high: b.high, low: b.low, close: b.close,
-    })));
-    chart.current?.timeScale().fitContent();
-  }, [candles.data]);
+  // ---- data: initial window, periodic refresh of the newest window, older history on scroll
+  const load = useCallback(async (end: string, days: number) =>
+    api<CandlesOut>(`/market/candles?underlying=${symbol}&timeframe=${tf}&date=${end}&days=${days}`), [symbol, tf]);
 
+  useEffect(() => {
+    let cancelled = false;
+    setBars([]); setMeta(null); setError(null); setLoading(true);
+    shownFirst.current = null;
+    load(day, TF_DAYS[tf]).then((r) => {
+      if (cancelled) return;
+      setBars(r.candles.map(toBar));
+      setMeta({ firstDate: r.first_date, sources: r.sources, coverage: r.coverage });
+      setTimeout(() => {
+        const ts = chart.current?.timeScale();
+        if (ts && r.candles.length) ts.setVisibleLogicalRange({ from: Math.max(0, r.candles.length - 150), to: r.candles.length + 8 });
+      }, 0);
+    }).catch((e: Error) => !cancelled && setError(e.message)).finally(() => !cancelled && setLoading(false));
+    if (!live) return () => { cancelled = true; };
+    const id = setInterval(() => {
+      load(day, tf === "1D" ? 5 : 1).then((r) => !cancelled && setBars((old) => merge(old, r.candles.map(toBar)))).catch(() => undefined);
+    }, tf === "1m" || tf === "3m" ? 60_000 : 120_000);
+    return () => { cancelled = true; clearInterval(id); };
+  }, [symbol, tf, day, live, load]);
+
+  const olderLoading = useRef(false);
+  const exhausted = useRef(false);
+  useEffect(() => { exhausted.current = false; }, [symbol, tf, day]);
+  useEffect(() => {
+    const ts = chart.current?.timeScale();
+    if (!ts || !meta) return;
+    const onRange = (r: { from: number; to: number } | null) => {
+      if (!r || r.from > 10 || olderLoading.current || exhausted.current) return;
+      olderLoading.current = true;
+      const before = new Date(Date.parse(meta.firstDate) - 86400_000).toISOString().slice(0, 10);
+      load(before, TF_DAYS[tf]).then((res) => {
+        if (!res.candles.length) { exhausted.current = true; return; }
+        const older = res.candles.map(toBar);
+        setBars((cur) => [...older.filter((b) => b.time < (cur[0]?.time ?? Infinity)), ...cur]);
+        setMeta((m) => m && { ...m, firstDate: res.first_date, sources: { ...res.sources, ...m.sources } });
+      }).catch(() => { exhausted.current = true; }).finally(() => { olderLoading.current = false; });
+    };
+    ts.subscribeVisibleLogicalRangeChange(onRange);
+    return () => ts.unsubscribeVisibleLogicalRangeChange(onRange);
+  }, [meta, load, tf]);
+
+  // ---- live ticks (server-sent events from the FYERS feed)
+  useEffect(() => {
+    const es = new EventSource("/api/v1/market/stream");
+    es.onopen = () => setStreamOk(true);
+    es.onerror = () => setStreamOk(false);
+    es.onmessage = (ev) => {
+      const k = JSON.parse(ev.data) as { u: string; p: number; t: number };
+      setTicks((cur) => ({ ...cur, [k.u]: { p: k.p, t: k.t } }));
+    };
+    return () => es.close();
+  }, []);
+
+  const tick = ticks[symbol];
+  const tickOnly = useRef(false);
+  useEffect(() => {
+    if (!tick || !live) return;
+    const t = bucketOf(tick.t, tf);
+    if (t === null) return;
+    tickOnly.current = true;
+    setBars((cur) => {
+      const last = cur[cur.length - 1];
+      if (!last || t < last.time) return cur;
+      if (t === last.time) {
+        return [...cur.slice(0, -1), { ...last, high: Math.max(last.high, tick.p), low: Math.min(last.low, tick.p), close: tick.p }];
+      }
+      return [...cur, { time: t, open: tick.p, high: tick.p, low: tick.p, close: tick.p }];
+    });
+  }, [tick, tf, live]);
+
+  // ---- render candles
+  const shownFirst = useRef<number | null>(null);
+  useEffect(() => {
+    const s = candles.current;
+    const ts = chart.current?.timeScale();
+    if (!s || !ts) return;
+    const data = bars.map((b) => ({ ...b, time: b.time as UTCTimestamp }));
+    if (tickOnly.current && data.length) {
+      tickOnly.current = false;
+      s.update(data[data.length - 1]); // live tick: touch only the last bar
+      return;
+    }
+    const range = ts.getVisibleLogicalRange();
+    s.setData(data);
+    // older history was prepended: keep the same bars in view
+    const prevFirst = shownFirst.current;
+    const added = prevFirst === null ? 0 : bars.findIndex((b) => b.time === prevFirst);
+    if (range && added > 0) ts.setVisibleLogicalRange({ from: range.from + added, to: range.to + added });
+    shownFirst.current = bars[0]?.time ?? null;
+  }, [bars]);
+
+  // ---- indicators (recomputed at most twice a second while ticks arrive)
+  const [indBars, setIndBars] = useState<Bar[]>([]);
+  useEffect(() => { const id = setTimeout(() => setIndBars(bars), 500); return () => clearTimeout(id); }, [bars]);
+  const indKey = (Object.keys(inds) as Ind[]).filter((k) => inds[k]).join(",");
+  useEffect(() => {
+    const c = chart.current;
+    if (!c) return;
+    indSeries.current.forEach((s) => c.removeSeries(s));
+    indSeries.current = [];
+    while (c.panes().length > 1) c.removePane(c.panes().length - 1);
+    const closes = indBars.map((b) => b.close);
+    const line = (vals: Series, color: string, pane = 0, width: 1 | 2 = 1, title = "") => {
+      const s = c.addSeries(LineSeries, { color, lineWidth: width, priceLineVisible: false, lastValueVisible: true,
+        crosshairMarkerVisible: false, title }, pane);
+      s.setData(lineData(indBars, vals));
+      indSeries.current.push(s);
+      return s;
+    };
+    if (inds.ema9) line(ema(closes, 9), INDICATORS.ema9.color);
+    if (inds.ema21) line(ema(closes, 21), INDICATORS.ema21.color);
+    if (inds.sma50) line(sma(closes, 50), INDICATORS.sma50.color);
+    if (inds.bb) {
+      const b = bollinger(closes);
+      line(b.upper, INDICATORS.bb.color); line(b.mid, "#ff6d00"); line(b.lower, INDICATORS.bb.color);
+    }
+    let pane = 1;
+    if (inds.rsi) {
+      const s = line(rsi(closes), INDICATORS.rsi.color, pane, 1, "RSI");
+      s.createPriceLine({ price: 70, color: THEME.muted, lineStyle: LineStyle.Dashed, lineWidth: 1, axisLabelVisible: false, title: "" });
+      s.createPriceLine({ price: 30, color: THEME.muted, lineStyle: LineStyle.Dashed, lineWidth: 1, axisLabelVisible: false, title: "" });
+      pane++;
+    }
+    if (inds.macd) {
+      const m = macd(closes);
+      const h = c.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false }, pane);
+      h.setData(indBars.flatMap((b, i) => {
+        const v = m.hist[i];
+        if (v === null) return [];
+        const prev = i > 0 ? m.hist[i - 1] ?? 0 : 0;
+        const color = v >= 0 ? (v >= prev ? "#26a69a" : "#b2dfdb") : (v <= prev ? "#ef5350" : "#ffcdd2");
+        return [{ time: b.time as UTCTimestamp, value: v, color }];
+      }));
+      indSeries.current.push(h);
+      line(m.macd, "#2962ff", pane, 1, "MACD");
+      line(m.signal, "#ff6d00", pane, 1, "Signal");
+    }
+    c.panes().slice(1).forEach((p) => p.setStretchFactor(0.35));
+  }, [indBars, indKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- context price levels
   const levels = useMemo(() => levelsFrom(ctx.data), [ctx.data]);
   useEffect(() => {
-    const s = series.current;
+    const s = candles.current;
     if (!s) return;
-    lines.current.forEach((l) => s.removePriceLine(l));
-    lines.current = levels.filter((l) => shown[l.group]).map((l) => s.createPriceLine({
+    levelLines.current.forEach((l) => s.removePriceLine(l));
+    levelLines.current = levels.filter((l) => shown[l.group]).map((l) => s.createPriceLine({
       price: l.price, title: l.title, color: GROUPS[l.group].color, lineWidth: 1,
       lineStyle: l.style ?? LineStyle.Solid, axisLabelVisible: true,
     }));
   }, [levels, shown]);
 
+  // ---- drawings
+  useEffect(() => {
+    const c = chart.current;
+    const s = candles.current;
+    if (!c || !s) return;
+    drawLines.current.forEach((l) => s.removePriceLine(l));
+    drawLines.current = drawings.hlines.map((p) => s.createPriceLine({
+      price: p, color: THEME.blue, lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: true, title: "",
+    }));
+    trendSeries.current.forEach((t) => c.removeSeries(t));
+    trendSeries.current = drawings.trends.map((d) => {
+      const t = c.addSeries(LineSeries, { color: THEME.blue, lineWidth: 2, priceLineVisible: false, lastValueVisible: false,
+        crosshairMarkerVisible: false, autoscaleInfoProvider: () => null });
+      const pts = [{ time: d.t1 as UTCTimestamp, value: d.p1 }, { time: d.t2 as UTCTimestamp, value: d.p2 }]
+        .sort((a, b) => a.time - b.time);
+      t.setData(pts[0].time === pts[1].time ? [pts[0]] : pts);
+      return t;
+    });
+  }, [drawings, bars.length > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const [pending, setPending] = useState<{ t: number; p: number } | null>(null);
+  useEffect(() => {
+    const c = chart.current;
+    if (!c) return;
+    const onClick = (p: MouseEventParams<Time>) => {
+      const s = candles.current;
+      if (tool === "cursor" || !s || !p.point || p.time === undefined) return;
+      const price = s.coordinateToPrice(p.point.y);
+      if (price === null) return;
+      if (tool === "hline") {
+        saveDrawings({ ...drawings, hlines: [...drawings.hlines, Number(price.toFixed(2))] });
+        setTool("cursor");
+      } else if (!pending) {
+        setPending({ t: p.time as number, p: price });
+      } else {
+        const a = pending;
+        setPending(null);
+        saveDrawings({ ...drawings, trends: [...drawings.trends, { t1: a.t, p1: a.p, t2: p.time as number, p2: price }] });
+        setTool("cursor");
+      }
+    };
+    c.subscribeClick(onClick);
+    return () => c.unsubscribeClick(onClick);
+  }, [tool, drawings, pending]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setPending(null); }, [tool]);
+
+  // ---- legend values
+  const lastBar = bars[bars.length - 1] ?? null;
+  const shownBar = hover ?? lastBar;
+  const prevOf = (b: Bar | null) => {
+    if (!b) return null;
+    const i = bars.findIndex((x) => x.time === b.time);
+    return i > 0 ? bars[i - 1].close : null;
+  };
+  const prevClose = prevOf(shownBar);
+  const barChg = shownBar && prevClose !== null ? shownBar.close - prevClose : null;
+  const up = (shownBar?.close ?? 0) >= (shownBar?.open ?? 0);
+
+  // ---- watchlist (live tick overrides the stored last price)
+  const watch = SYMBOLS.map((s) => {
+    const q = quotes.data?.quotes?.[s] ?? null;
+    const t = ticks[s];
+    const last = t ? t.p : q?.last ?? null;
+    const prev = q?.prev_close ?? null;
+    const chg = last !== null && prev !== null ? last - prev : null;
+    return { s, last, chg, pct: chg !== null && prev ? (chg / prev) * 100 : null, live: Boolean(t) || Boolean(q?.live) };
+  });
   const c = ctx.data;
-  const empty = candles.data && candles.data.candles.length === 0;
+  const empty = !loading && !error && bars.length === 0;
+
   return (
-    <>
-      <h1>Live Chart</h1>
-      <div className="toolbar">
-        <select value={underlying} onChange={(e) => setUnderlying(e.target.value as Underlying)}>
-          <option>NIFTY</option><option>BANKNIFTY</option>
+    <div className="tv">
+      <div className="tv-top">
+        <select className="tv-symbol" value={symbol} onChange={(e) => setSymbol(e.target.value as Sym)}>
+          {SYMBOLS.map((s) => <option key={s}>{s}</option>)}
         </select>
-        <input type="date" value={day} max={todayIst()} onChange={(e) => setDay(e.target.value)} />
-        <select value={days} onChange={(e) => setDays(Number(e.target.value))}>
-          {[1, 2, 3, 5].map((d) => <option key={d} value={d}>{d} day{d > 1 ? "s" : ""}</option>)}
-        </select>
-        {(Object.keys(GROUPS) as Group[]).map((g) => (
-          <label key={g} className="check chip" style={{ borderColor: GROUPS[g].color }}>
-            <input type="checkbox" checked={shown[g]} onChange={() => setShown({ ...shown, [g]: !shown[g] })} />
-            {GROUPS[g].label}
-          </label>
+        <span className="tv-sep" />
+        {TFS.map((t) => (
+          <button key={t} className={`tv-btn${t === tf ? " on" : ""}`} onClick={() => setTf(t)}>{t}</button>
         ))}
-        {live && <span className="muted small">refreshing every 30 s</span>}
+        <span className="tv-sep" />
+        <div className="tv-menu-wrap">
+          <button className={`tv-btn${menu === "ind" ? " on" : ""}`} onClick={() => setMenu(menu === "ind" ? null : "ind")}>ƒx Indicators</button>
+          {menu === "ind" && (
+            <div className="tv-menu" onMouseLeave={() => setMenu(null)}>
+              {(Object.keys(INDICATORS) as Ind[]).map((k) => (
+                <label key={k}><input type="checkbox" checked={inds[k]} onChange={() => setInds({ ...inds, [k]: !inds[k] })} />
+                  <span className="sw" style={{ background: INDICATORS[k].color }} />{INDICATORS[k].label}</label>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="tv-menu-wrap">
+          <button className={`tv-btn${menu === "lvl" ? " on" : ""}`} onClick={() => setMenu(menu === "lvl" ? null : "lvl")}>≡ Levels</button>
+          {menu === "lvl" && (
+            <div className="tv-menu" onMouseLeave={() => setMenu(null)}>
+              {(Object.keys(GROUPS) as Group[]).map((g) => (
+                <label key={g}><input type="checkbox" checked={shown[g]} onChange={() => setShown({ ...shown, [g]: !shown[g] })} />
+                  <span className="sw" style={{ background: GROUPS[g].color }} />{GROUPS[g].label}</label>
+              ))}
+            </div>
+          )}
+        </div>
+        <span className="tv-sep" />
+        <input className="tv-date" type="date" value={day} max={todayIst()} onChange={(e) => setDay(e.target.value || todayIst())} />
+        {!live && <button className="tv-btn" onClick={() => setDay(todayIst())}>Today</button>}
+        <span className="spacer" />
+        <span className={`tv-live${live && streamOk ? " on" : ""}`}>{live ? (streamOk ? "● LIVE" : "○ connecting") : "HISTORY"}</span>
       </div>
-      {(candles.error || ctx.error) && <p className="error">{candles.error ?? ctx.error}</p>}
-      <div className="chart-wrap">
-        <div ref={box} className="chart" />
-        {empty && <div className="chart-empty">No candles stored for this date. Connect FYERS and run a backfill, or pick an earlier date.</div>}
-      </div>
-      <div className="grid">
-        <section className="card">
-          <h2>Context for {day}</h2>
+
+      <div className="tv-body">
+        <div className="tv-tools">
+          <button title="Cursor" className={tool === "cursor" ? "on" : ""} onClick={() => setTool("cursor")}>
+            <svg viewBox="0 0 24 24"><path d="M5 3l14 8-6 1.5L10 19z" /></svg></button>
+          <button title="Horizontal line: click a price" className={tool === "hline" ? "on" : ""} onClick={() => setTool("hline")}>
+            <svg viewBox="0 0 24 24"><path d="M2 12h20" /><circle cx="12" cy="12" r="2" /></svg></button>
+          <button title="Trend line: click two points" className={tool === "trend" ? "on" : ""} onClick={() => setTool("trend")}>
+            <svg viewBox="0 0 24 24"><path d="M4 19L20 5" /><circle cx="4" cy="19" r="2" /><circle cx="20" cy="5" r="2" /></svg></button>
+          <span className="tv-tools-sep" />
+          <button title="Remove last drawing" onClick={() => {
+            if (drawings.trends.length) saveDrawings({ ...drawings, trends: drawings.trends.slice(0, -1) });
+            else saveDrawings({ ...drawings, hlines: drawings.hlines.slice(0, -1) });
+          }}><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5" /><path d="M4 9h10a6 6 0 010 12h-3" /></svg></button>
+          <button title="Remove all drawings" onClick={() => saveDrawings({ hlines: [], trends: [] })}>
+            <svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" /></svg></button>
+        </div>
+
+        <div className="tv-chart-wrap">
+          <div className="tv-legend">
+            <span className="tv-legend-sym">{symbol} · {tf} · NSE</span>
+            {shownBar && (
+              <span className={up ? "up" : "down"}>
+                O <b>{fmt(shownBar.open)}</b> H <b>{fmt(shownBar.high)}</b> L <b>{fmt(shownBar.low)}</b> C <b>{fmt(shownBar.close)}</b>{" "}
+                {barChg !== null && <b>{barChg >= 0 ? "+" : ""}{fmt(barChg)} ({barChg >= 0 ? "+" : ""}{fmt((barChg / (prevClose as number)) * 100)}%)</b>}
+              </span>
+            )}
+            {(Object.keys(INDICATORS) as Ind[]).filter((k) => inds[k]).map((k) => (
+              <span key={k} className="tv-legend-ind" style={{ color: INDICATORS[k].color }}>{INDICATORS[k].label}</span>
+            ))}
+            {tool !== "cursor" && <span className="tv-hint">{tool === "hline" ? "Click a price to place the line" : pending ? "Click the second point" : "Click the first point"}</span>}
+          </div>
+          <div ref={box} className={`tv-chart${tool !== "cursor" ? " drawing" : ""}`} />
+          {loading && <div className="tv-overlay">Loading…</div>}
+          {error && <div className="tv-overlay error">{error}</div>}
+          {empty && <div className="tv-overlay">No candles stored for this date and timeframe. Pick an earlier date, or connect FYERS for 1m/3m.</div>}
+        </div>
+
+        <aside className="tv-side">
+          <h3>Watchlist</h3>
+          <table className="tv-watch">
+            <thead><tr><th>Symbol</th><th>Last</th><th>Chg</th><th>Chg%</th></tr></thead>
+            <tbody>{watch.map((w) => (
+              <tr key={w.s} className={w.s === symbol ? "sel" : ""} onClick={() => setSymbol(w.s)}>
+                <td>{w.live && <span className="dot" />}{w.s}</td>
+                <td>{fmt(w.last)}</td>
+                <td className={(w.chg ?? 0) >= 0 ? "up" : "down"}>{fmt(w.chg)}</td>
+                <td className={(w.chg ?? 0) >= 0 ? "up" : "down"}>{w.pct === null ? "—" : `${fmt(w.pct)}%`}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+
+          <h3>{symbol} · {day}</h3>
           {c?.cpr ? (
-            <dl>
-              <dt>Previous day</dt><dd>{c.previous_day.date}: H {c.previous_day.high} · L {c.previous_day.low} · C {c.previous_day.close}</dd>
-              <dt>CPR</dt><dd>{c.cpr.bottom} – {c.cpr.top} (pivot {c.cpr.pivot})</dd>
-              <dt>CPR width</dt><dd>{Number(c.cpr.width_pct).toFixed(3)}% · <b>{c.cpr.class.replace("_", " ").toLowerCase()}</b>{c.cpr.very_wide ? " · very wide" : ""}</dd>
-              <dt>Virgin CPRs</dt><dd>{(c.virgin_cprs ?? []).filter((v: Ctx) => v.eligible).map((v: Ctx) => `${v.session} (${v.age_days}d)`).join(", ") || "none eligible"}</dd>
+            <dl className="tv-dl">
+              {c.today && <><dt>Today</dt><dd>O {c.today.open} · H {c.today.high} · L {c.today.low}</dd></>}
+              <dt>Prev day</dt><dd>H {c.previous_day.high} · L {c.previous_day.low} · C {c.previous_day.close}</dd>
+              <dt>CPR</dt><dd>{c.cpr.bottom} – {c.cpr.top}<br />pivot {c.cpr.pivot}</dd>
+              <dt>CPR width</dt><dd>{Number(c.cpr.width_pct).toFixed(3)}% · {String(c.cpr.class).replace("_", " ").toLowerCase()}{c.cpr.very_wide ? " · very wide" : ""}</dd>
+              <dt>Virgin CPRs</dt><dd>{(c.virgin_cprs ?? []).filter((v: Ctx) => v.eligible).map((v: Ctx) => `${v.session} (${v.age_days}d)`).join(", ") || "none"}</dd>
               <dt>Open gaps</dt><dd>{(c.gaps?.open_prior ?? []).map((g: Ctx) => `${g.direction} ${g.session} @ ${g.border}`).join(", ") || "none"}</dd>
               {c.gaps?.today && <><dt>Today's gap</dt><dd>{c.gaps.today.direction} {Number(c.gaps.today.size_pct).toFixed(2)}%{c.gaps.today.filled_at ? " · filled" : " · open"}</dd></>}
-              {c.today && <><dt>Today</dt><dd>O {c.today.open} · H {c.today.high} · L {c.today.low} · last {c.today.last} ({c.today.candles} candles)</dd></>}
             </dl>
-          ) : <p className="muted">{c ? "Not enough stored history to build context." : "Loading…"}</p>}
-        </section>
-        <section className="card">
-          <h2>Data quality</h2>
-          {candles.data && (
-            <table className="compact">
-              <thead><tr><th>Date</th><th>Candles from</th><th>History coverage</th></tr></thead>
-              <tbody>{Object.entries(candles.data.sources).map(([d, src]) => (
-                <tr key={d}><td>{d}</td><td>{src === "FYERS" ? "FYERS history" : "Live feed"}</td>
-                  <td><Status value={(candles.data!.coverage[d] ?? "not fetched").toLowerCase()} /></td></tr>
+          ) : <p className="muted small">{c ? "Not enough stored history to build context." : "Loading…"}</p>}
+
+          <h3>Data quality</h3>
+          {meta && (
+            <table className="tv-watch">
+              <thead><tr><th>Date</th><th>From</th><th>History</th></tr></thead>
+              <tbody>{Object.entries(meta.sources).slice(-6).reverse().map(([d, src]) => (
+                <tr key={d}><td>{d}</td><td>{src === "FYERS" ? "history" : "live"}</td>
+                  <td><Status value={(meta.coverage[d] ?? "not fetched").toLowerCase()} /></td></tr>
               ))}</tbody>
             </table>
           )}
-          {c?.data_quality?.length ? <p className="error small">Flags: {c.data_quality.join(", ")}</p> : c && <p className="muted small">No data-quality flags.</p>}
-        </section>
+          {c?.data_quality?.length ? <p className="error small">Flags: {c.data_quality.join(", ")}</p> : null}
+          <p className="muted small">Index candles carry no volume. Charts by TradingView Lightweight Charts™.</p>
+        </aside>
       </div>
-    </>
+    </div>
   );
 }
