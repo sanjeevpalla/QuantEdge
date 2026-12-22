@@ -24,7 +24,13 @@ export function Login() {
   return (
     <div className="login">
       <form onSubmit={submit} className="card">
-        <h1>QuantEdge</h1>
+        <div className="brand">
+          <span className="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M4 17l5-6 4 3 7-9" /><path d="M15 5h5v5" /></svg>
+          </span>
+          <span className="brand-text">QuantEdge<small>Index options research</small></span>
+        </div>
+        <h1>Sign in</h1>
         <p className="muted">Paper trading only. No real orders are ever placed.</p>
         <label>Username<input autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required /></label>
         <label>Password<input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></label>
