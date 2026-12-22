@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.backtest.contracts import ExpiryCalendar, contract_info, strikes_from_symbols
 from app.backtest.sim import OptBar
-from app.broker.fyers.history import FyersHistoryClient
+from app.broker.fyers.history import FyersHistoryClient, ProviderLimitReached
 from app.broker.interfaces import InstrumentSpec
 from app.core.clock import now_utc
 from app.core.config import get_settings
@@ -298,11 +298,20 @@ def backfill_options(
     stats = {"contracts": len(need), "requests": 0, "statuses": {}, "errors": 0, "expiries_without_list": len(no_list)}
     raw = get_settings().raw_archive_dir
     for i, ((e, k, ot, sym), ds) in enumerate(sorted(need.items())):
+        if stats.get("stopped"):
+            break
         spec = InstrumentSpec(contract_key("NSE", und, "OPT", e, k, ot), "NSE", und, "OPT", sym, None, 0,
                               Decimal("0.05"), e, k, ot)
         inst = get_or_create(db, spec)
         fetch = client.get_contract_history if e < today else client.get_history
-        r = ingest_range(db, fetch, PROVIDER, inst.id, sym, "5m", min(ds), min(max(ds), e), raw)
+        try:
+            r = ingest_range(db, fetch, PROVIDER, inst.id, sym, "5m", min(ds), min(max(ds), e), raw)
+        except ProviderLimitReached as exc:
+            # Keep what was saved; the contracts not reached stay unrequested, so a rerun picks them up.
+            db.commit()
+            stats["stopped"] = f"provider daily limit at contract {i + 1}/{len(need)}: {exc}"
+            log(f"  stopped: {stats['stopped']}")
+            continue
         stats["requests"] += r.requests_made
         stats["errors"] += 1 if r.error else 0
         for st in r.statuses.values():

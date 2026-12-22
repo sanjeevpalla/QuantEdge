@@ -31,11 +31,26 @@ PER_MINUTE = 400
 RETRY_WAITS = (5.0, 20.0, 61.0)
 
 
+class ProviderLimitReached(RuntimeError):
+    """The provider's daily request allowance is used up: stop, do not keep sending (or recording) requests."""
+
+
+def _message(payload: dict) -> str:
+    return str(payload.get("message", "")).lower() if isinstance(payload, dict) else ""
+
+
+def is_daily_limit(payload: dict) -> bool:
+    # e.g. "You've reached the Standard plan limit of 5,000 requests/day." (seen 2026-12-22)
+    msg = _message(payload)
+    return "requests/day" in msg or "per day" in msg or "daily limit" in msg
+
+
 def is_rate_limited(payload: dict) -> bool:
     if not isinstance(payload, dict):
         return False
-    msg = str(payload.get("message", "")).lower()
-    return payload.get("code") == 429 or "request limit" in msg or "rate limit" in msg
+    msg = _message(payload)
+    return (payload.get("code") == 429 or "request limit" in msg or "rate limit" in msg
+            or "too many requests" in msg or "requests/minute" in msg or "requests/second" in msg)
 
 
 class RateLimiter:
@@ -64,11 +79,16 @@ class RateLimiter:
 
 
 def call_limited(limiter: RateLimiter, fn: Callable[[], dict], waits=RETRY_WAITS) -> dict:
-    """Call fn under the limiter; on a rate-limit reply wait and retry, then return the last reply."""
+    """Call fn under the limiter; on a rate-limit reply wait and retry, then return the last reply.
+
+    A daily-limit reply raises ProviderLimitReached at once: retrying cannot succeed before the next day.
+    """
     payload: dict = {}
     for wait in (*waits, None):
         limiter.acquire()
         payload = fn()
+        if is_daily_limit(payload):
+            raise ProviderLimitReached(str(payload.get("message") or payload))
         if not is_rate_limited(payload) or wait is None:
             return payload
         limiter.sleep(wait)

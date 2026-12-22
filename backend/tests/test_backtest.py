@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal as D
+from types import SimpleNamespace
 
 import pytest
 
@@ -384,3 +385,57 @@ def test_data_span_flags_a_request_past_the_stored_history():
     # No data at all.
     none = {"spot": {"days_with_candles": 0, "days_missing": ["NIFTY:2025-01-01"]}}
     assert data_span(date(2025, 1, 1), date(2025, 1, 1), date(2026, 12, 21), ["NIFTY"], none)["partial"]
+
+
+# ---- provider daily limit: stop instead of sending (and recording) thousands of refused requests --------------
+DAILY = {"s": "error", "code": 429,
+         "message": "You've reached the Standard plan limit of 5,000 requests/day. Upgrade to Prime."}
+
+
+def test_daily_limit_reply_raises_without_retrying():
+    from app.broker.fyers.history import ProviderLimitReached, RateLimiter, call_limited
+    calls = []
+    lim = RateLimiter(clock=lambda: 0.0, sleep=lambda s: None)
+    with pytest.raises(ProviderLimitReached, match="requests/day"):
+        call_limited(lim, lambda: (calls.append(1), DAILY)[1], waits=(0.0, 0.0))
+    assert len(calls) == 1
+
+
+def test_per_minute_limit_replies_are_retried():
+    from app.broker.fyers.history import RateLimiter, call_limited, is_rate_limited
+    assert is_rate_limited({"s": "error", "message": "Too many requests. Please try again later."})
+    assert is_rate_limited({"s": "error", "message": "You've reached the Standard plan limit of 50 requests/minute."})
+    lim = RateLimiter(clock=lambda: 0.0, sleep=lambda s: None)
+    busy = {"s": "error", "message": "Too many requests. Please try again later."}
+    replies = iter([busy, {"s": "ok", "candles": []}])
+    assert call_limited(lim, lambda: next(replies), waits=(0.0,)) == {"s": "ok", "candles": []}
+
+
+def test_options_backfill_stops_at_the_daily_limit(monkeypatch):
+    import app.backtest.data as data
+    from app.broker.fyers.history import ProviderLimitReached
+
+    class Cal:
+        expiries = [DAY + timedelta(days=3)]
+        monthly: set = set()
+
+    syms = {(D(k), ot): f"S{k}{ot}" for k in (100, 200) for ot in ("CE", "PE")}
+    monkeypatch.setattr(data, "spot_ranges", lambda *a: {DAY: (D(150), D(150))})
+    monkeypatch.setattr(data, "calendar", lambda *a, **k: Cal)
+    monkeypatch.setattr(data, "contract_symbols", lambda *a: syms)
+    monkeypatch.setattr(data, "get_or_create", lambda db, spec: SimpleNamespace(id=spec.contract_key))
+    calls = []
+
+    def ingest(*a, **k):
+        calls.append(a[4])
+        if len(calls) == 2:
+            raise ProviderLimitReached("limit of 5,000 requests/day")
+        return SimpleNamespace(requests_made=1, error=None, statuses={DAY.isoformat(): "COMPLETE"})
+
+    monkeypatch.setattr(data, "ingest_range", ingest)
+    db = SimpleNamespace(commit=lambda: None)
+    client = SimpleNamespace(get_contract_history=None, get_history=None)
+    out = data.backfill_options(db, client, "NIFTY", DAY, DAY, DAY + timedelta(days=10), log=lambda m: None)
+    assert len(calls) == 2  # nothing is requested after the limit
+    assert out["requests"] == 1 and out["contracts"] == 4
+    assert "requests/day" in out["stopped"]

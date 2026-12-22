@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.broker.fyers.auth import active_token
-from app.broker.fyers.history import FyersHistoryClient
+from app.broker.fyers.history import FyersHistoryClient, ProviderLimitReached
 from app.broker.fyers.symbols import contract_key
 from app.broker.interfaces import InstrumentSpec
 from app.core.config import Settings
@@ -36,8 +36,16 @@ def backfill_spot(db: Session, client: FyersHistoryClient, settings: Settings, s
                               Decimal("0.05"))
         inst = get_or_create(db, spec)
         assert inst.contract_key == INDEX_KEYS[und]
-        r = ingest_range(db, client.get_history, REST_SOURCE, inst.id, SPOT_SYMBOLS[und], "5m", start, end,
-                         settings.raw_archive_dir)
+        try:
+            r = ingest_range(db, client.get_history, REST_SOURCE, inst.id, SPOT_SYMBOLS[und], "5m", start, end,
+                             settings.raw_archive_dir)
+        except ProviderLimitReached as exc:
+            db.commit()  # keep the days already saved; the rest are retried on the next run
+            db.add(SystemEvent(event_type="PROVIDER_DAILY_LIMIT", severity="WARN", message=str(exc)[:500],
+                               details={"underlying": und, "start": start.isoformat(), "end": end.isoformat()}))
+            db.commit()
+            out.append({"underlying": und, "stopped": str(exc)})
+            break
         db.commit()
         counts: dict[str, int] = {}
         for st in r.statuses.values():
