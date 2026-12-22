@@ -4,7 +4,6 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AuthProvider, useAuth } from "./lib/auth";
 import { Layout } from "./components/Layout";
 import { Login } from "./pages/Login";
-import { ControlCenter } from "./pages/ControlCenter";
 import { Health } from "./pages/Health";
 import { Settings } from "./pages/Settings";
 import { Audit } from "./pages/Audit";
@@ -22,7 +21,7 @@ function App() {
   return (
     <Routes>
       <Route element={<Layout />}>
-        <Route index element={<ControlCenter />} />
+        <Route index element={<Navigate to="/chart" replace />} />
         <Route path="chart" element={<Chart />} />
         <Route path="strategies" element={<Strategies />} />
         <Route path="signals" element={<Signals />} />
@@ -31,7 +30,7 @@ function App() {
         <Route path="health" element={<Health />} />
         <Route path="settings" element={<Settings />} />
         <Route path="audit" element={<Audit />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route path="*" element={<Navigate to="/chart" replace />} />
       </Route>
     </Routes>
   );

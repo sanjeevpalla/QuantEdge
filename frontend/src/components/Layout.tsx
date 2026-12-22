@@ -2,12 +2,11 @@ import { NavLink, Outlet } from "react-router-dom";
 import { useAuth } from "../lib/auth";
 
 const NAV = [
-  { to: "/", label: "Control Center", end: true },
   { to: "/chart", label: "Live Chart" },
   { to: "/strategies", label: "Strategies" },
+  { to: "/backtests", label: "Backtest" },
+  { to: "/paper", label: "Paper Trading" },
   { to: "/signals", label: "Signals" },
-  { to: "/paper", label: "Paper Positions" },
-  { to: "/backtests", label: "Backtests" },
   { to: "/health", label: "System Health" },
   { to: "/settings", label: "Settings" },
   { to: "/audit", label: "Audit Log" },
@@ -26,7 +25,7 @@ export function Layout() {
       </header>
       <nav className="sidenav">
         {NAV.map((n) => (
-          <NavLink key={n.to} to={n.to} end={n.end}>{n.label}</NavLink>
+          <NavLink key={n.to} to={n.to}>{n.label}</NavLink>
         ))}
         <p className="nav-note">V1 is paper-only: every trade here is simulated.</p>
       </nav>

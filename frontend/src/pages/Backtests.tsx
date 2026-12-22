@@ -279,7 +279,7 @@ export function Backtests() {
 
   return (
     <>
-      <h1>Backtests</h1>
+      <h1>Backtest</h1>
       <p className="lead">
         Replays the strategy engine over stored candles and simulates option trades on expired-contract history, with the
         same setup, charges and risk rules as live paper trading. Missing data is reported, never filled in.

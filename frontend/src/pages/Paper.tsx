@@ -3,6 +3,7 @@ import { api } from "../lib/api";
 import type { AlertOut, PaperPositionOut, PaperStatus } from "../lib/api";
 import { useApi } from "../lib/useApi";
 import { Status } from "../components/Status";
+import { PaperEngineCard, RiskStateCard } from "../components/TradingControls";
 
 const t = (ts: string | null) =>
   ts ? new Date(ts).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) : "—";
@@ -59,12 +60,17 @@ export function Paper() {
 
   return (
     <>
-      <h1>Paper positions {status.data && <Status value={status.data.mode.toLowerCase()} />}</h1>
+      <h1>Paper Trading {status.data && <Status value={status.data.mode.toLowerCase()} />}</h1>
       <p className="lead">
         Simulated positions opened by the risk engine on live option quotes. Long options exit when the bid crosses the option stop
         (filled at that bid, not the stop level) or at square-off; the target shown is the 2R premium, for reference only.
         After a 5-minute close beyond a pivot the stop steps behind it and never loosens. Spreads close at square-off. Nothing is sent to a broker.
       </p>
+      <div className="grid">
+        <PaperEngineCard />
+        <RiskStateCard />
+      </div>
+      <h2>Positions</h2>
       <div className="toolbar">
         <label>Date <input type="date" value={day} onChange={(e) => setDay(e.target.value)} /></label>
         <span className="small">Closed net <strong className={tone(String(closedNet))}>{inr(String(closedNet))}</strong> · open (marked at bid/ask) <strong className={tone(String(openMtm))}>{inr(String(openMtm))}</strong></span>
