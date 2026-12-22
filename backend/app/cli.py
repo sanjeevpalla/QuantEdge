@@ -101,7 +101,7 @@ def cmd_backfill(args: argparse.Namespace) -> None:
 
 
 # history downloads accept the research-only indices too; trading commands stay NIFTY/BANKNIFTY
-DATA_UNDERLYINGS = ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"]
+from app.broker.fyers.symbols import DATA_UNDERLYINGS  # noqa: E402
 
 
 def cmd_futures_backfill(args: argparse.Namespace) -> None:

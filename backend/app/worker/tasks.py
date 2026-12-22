@@ -60,7 +60,8 @@ def premarket_prepare() -> dict:
                                message="pre-market backfill skipped: connect FYERS from Settings"))
         else:
             start = lookback_start(today, config.context.cpr_class_lookback_days + 5)
-            result["backfill"] = backfill_spot(db, client, settings, start, today - timedelta(days=1), underlyings)
+            result["backfill"] = backfill_spot(db, client, settings, start, today - timedelta(days=1),
+                                               _spot_underlyings(underlyings))
     with session_scope() as db:
         result["context"] = {}
         for und in underlyings:
@@ -68,6 +69,14 @@ def premarket_prepare() -> dict:
             store_context(db, ctx)
             result["context"][und] = ctx.get("data_quality", [])
     return result
+
+
+def _spot_underlyings(traded) -> list[str]:
+    """Index candles are stored for every chart index, not only the traded ones (FINNIFTY and MIDCPNIFTY are
+    research data)."""
+    from app.broker.fyers.symbols import DATA_UNDERLYINGS
+
+    return list(dict.fromkeys([*traded, *DATA_UNDERLYINGS]))
 
 
 @celery.task
@@ -84,7 +93,8 @@ def postclose_backfill() -> dict:
         client = history_client(db, settings)
         if client is None:
             return {"skipped": "FYERS not connected"}
-        out = {"backfill": backfill_spot(db, client, settings, today, today, list(config.market.underlyings))}
+        spot = _spot_underlyings(config.market.underlyings)
+        out = {"backfill": backfill_spot(db, client, settings, today, today, spot)}
         out["live_vs_history"] = {}
         for und in config.market.underlyings:
             inst = index_instrument(db, und)
