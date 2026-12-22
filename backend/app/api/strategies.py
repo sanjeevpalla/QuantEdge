@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import current_owner, get_db
 from app.core.clock import ist_trading_date, now_utc
 from app.db.models import BacktestRun, OptionSetupRow, RiskEvent, StrategySignal
+from app.db.models import CustomStrategy as CustomRow
 from app.settings.service import get_active
 from app.strategies.config import load_shared, load_strategy_configs
 from app.strategies.service import list_signals
@@ -45,8 +46,26 @@ def strategies(db: Session = Depends(get_db), _: str = Depends(current_owner)) -
              "backtest_merged_trades": sum(v.get("trades") or 0 for k, v in (bt or {}).get("by_strategy", {}).items()
                                            if k != c.strategy_id and c.strategy_id in k.split("+"))}
             for c in load_strategy_configs().values()
-        ],
+        ] + [_custom_entry(r, enabled, stats, bt) for r in db.scalars(
+            select(CustomRow).where(CustomRow.archived.is_(False)).order_by(CustomRow.id))],
     }
+
+
+def _custom_entry(r, enabled: set[str], stats: dict, bt: dict | None) -> dict:
+    from app.api.custom_strategies import out
+
+    o = out(r)
+    d = r.definition
+    return {"strategy_id": r.id, "name": r.name, "version": f"1.0.{r.version}", "status": "READY",
+            "direction": r.direction, "source_pages": "", "cross_index": d.get("cross_index", "OFF"),
+            "allowed_sessions": None, "enabled": r.id in enabled, "emits_signals": r.id in enabled,
+            "required_levels": [], "params": {}, "approved_at": r.updated_at.date().isoformat(),
+            "signals": stats.get(r.id, _empty_stats()), "backtest": (bt or {}).get("by_strategy", {}).get(r.id),
+            "backtest_merged_trades": sum(v.get("trades") or 0 for k, v in (bt or {}).get("by_strategy", {}).items()
+                                          if k != r.id and r.id in k.split("+")),
+            "custom": {"description": r.description, "summary": o["summary"], "stop": o["stop"],
+                       "window": d.get("window"), "max_signals_per_day": d.get("max_signals_per_day"),
+                       "definition": d}}
 
 
 def _empty_stats() -> dict:

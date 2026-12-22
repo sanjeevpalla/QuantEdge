@@ -1,5 +1,5 @@
 import { type CSSProperties, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { api, ApiError, type BacktestStats, type StrategyCatalogue, type StrategyInfo } from "../lib/api";
 import { useApi } from "../lib/useApi";
 import { FAMILIES, GUIDE, SHARED_EXIT, type Family, type Guide, type Sketch } from "../lib/strategyGuide";
@@ -83,8 +83,12 @@ function PatternSketch({ s, title }: { s: Sketch; title: string }) {
   );
 }
 
-const FAMILY_ORDER: Family[] = ["opening", "levels", "candle1", "daypattern"];
-const FAMILY_INFO: Record<Family, { color: string; icon: string; blurb: string }> = {
+type Fam = Family | "custom";
+const FAMILY_ORDER: Fam[] = ["custom", "opening", "levels", "candle1", "daypattern"];
+const FAM_LABEL: Record<Fam, string> = { ...FAMILIES, custom: "My strategies" };
+const famOf = (s: StrategyInfo): Fam | undefined => (s.custom ? "custom" : GUIDE[s.strategy_id]?.family);
+const FAMILY_INFO: Record<Fam, { color: string; icon: string; blurb: string }> = {
+  custom: { color: "#c11574", icon: "✎", blurb: "Strategies you built with the strategy builder. They run, backtest and paper trade like the book strategies." },
   opening: { color: "#1f5fbf", icon: "☀", blurb: "Decided by the first candle(s) against yesterday's high/low and the opening gap." },
   levels: { color: "#0f7d6e", icon: "▤", blurb: "Reactions to and breakouts of today's CPR, virgin CPRs and gap borders." },
   candle1: { color: "#7a4cc2", icon: "①", blurb: "Retests and breakouts of a big first candle's high or low, any time of day." },
@@ -136,17 +140,79 @@ function fmtParam(v: unknown): string {
   return String(v);
 }
 
+function Results({ s, cat }: { s: StrategyInfo; cat: StrategyCatalogue }) {
+  const bt = cat.latest_backtest;
+  return (
+    <>
+      <h3>Latest backtest {bt && <span className="muted small">{bt.start_date} → {bt.end_date} · {(bt.underlyings ?? []).join(", ")}</span>}</h3>
+      {bt ? (
+        <>
+          <StatLine bt={s.backtest} merged={s.backtest_merged_trades} units={bt.units} />
+          {s.backtest && (
+            <p className="small muted">Avg win {money(s.backtest.avg_win, bt.units)} · avg loss {money(s.backtest.avg_loss, bt.units)} · expectancy {money(s.backtest.expectancy, bt.units)} · avg {s.backtest.avg_r ?? "—"}R
+              {s.backtest_merged_trades > 0 && ` · plus ${s.backtest_merged_trades} merged with other strategies`}</p>
+          )}
+          <Link className="small" to="/backtests">Open Backtests →</Link>
+        </>
+      ) : <p className="muted small">No finished backtest yet.</p>}
+
+      <h3>Signals <span className="muted small">last {cat.signal_stats_days} days</span></h3>
+      <p className="small">
+        {s.signals.confirmed} confirmed · {s.signals.rejected} rejected · {s.signals.research} research
+        {s.signals.last_date && <span className="muted"> · last {s.signals.last_date}</span>}
+      </p>
+      <Link className="small" to="/signals">Open Signals →</Link>
+    </>
+  );
+}
+
+function CustomDetail({ s, cat, onToggle, busy, onDelete }: {
+  s: StrategyInfo; cat: StrategyCatalogue; onToggle: () => void; busy: boolean; onDelete: () => void;
+}) {
+  const c = s.custom!;
+  const w = c.window;
+  return (
+    <aside className="card sg-detail" aria-label={`${s.name} details`} style={{ "--fam": FAMILY_INFO.custom.color } as CSSProperties}>
+      <div className="sg-detail-head">
+        <div>
+          <div className="sg-id">Version {s.version.split(".").pop()} · saved {s.approved_at}</div>
+          <h2>{s.name}</h2>
+          <div className="sg-chips"><SideBadge d={s.direction} /><span className="sg-chip">{FAM_LABEL.custom}</span></div>
+        </div>
+      </div>
+      {c.description && <p className="sg-idea">{c.description}</p>}
+      <div className="sg-onrow">
+        <Toggle on={s.enabled} busy={busy} label={`Enable ${s.name}`} onChange={onToggle} />
+        <span>{s.emits_signals ? "Enabled: emits paper signals" : "Disabled: replay / research only"}</span>
+      </div>
+      <div className="sb-detail-actions">
+        <Link className="sb-btn" to={`/strategies/${s.strategy_id}/edit`}>Edit</Link>
+        <button type="button" className="sb-btn danger" onClick={onDelete} disabled={busy}>Delete</button>
+      </div>
+      <h3>{s.direction === "LONG" ? "Buy" : "Sell"} when all of these hold at a candle close</h3>
+      <ul>{c.summary.map((x, i) => <li key={i}>{x}</li>)}</ul>
+      <dl className="sg-dl">
+        <dt>Entry</dt><dd>Close of the first candle where every condition holds.</dd>
+        <dt>Stop</dt><dd>{c.stop}, plus the 0.03% buffer (at most 0.60% from entry).</dd>
+        <dt>Exit</dt><dd>{SHARED_EXIT}</dd>
+        <dt>When</dt><dd>{w ? `Candle closes ${w.start.slice(0, 5)}–${w.end.slice(0, 5)}` : "Until 15:00"}; up to {c.max_signals_per_day ?? 1} signal{(c.max_signals_per_day ?? 1) > 1 ? "s" : ""} a day.</dd>
+        <dt>Cross-index</dt><dd>{s.cross_index === "OFF" ? "off" : s.cross_index.replaceAll("_", " ").toLowerCase()}</dd>
+      </dl>
+      <Results s={s} cat={cat} />
+    </aside>
+  );
+}
+
 function Detail({ s, g, cat, onToggle, busy }: {
   s: StrategyInfo; g: Guide; cat: StrategyCatalogue; onToggle: () => void; busy: boolean;
 }) {
-  const bt = cat.latest_backtest;
   return (
     <aside className="card sg-detail" aria-label={`${s.name} details`} style={{ "--fam": FAMILY_INFO[g.family].color } as CSSProperties}>
       <div className="sg-detail-head">
         <div>
           <div className="sg-id">Rule v{s.version}</div>
           <h2>{s.name}</h2>
-          <div className="sg-chips"><SideBadge d={s.direction} /><span className="sg-chip">{FAMILIES[g.family]}</span><span className="sg-chip">book p. {s.source_pages}</span></div>
+          <div className="sg-chips"><SideBadge d={s.direction} /><span className="sg-chip">{FAM_LABEL[g.family]}</span><span className="sg-chip">book p. {s.source_pages}</span></div>
         </div>
       </div>
       <PatternSketch s={g.sketch} title={s.name} />
@@ -179,24 +245,7 @@ function Detail({ s, g, cat, onToggle, busy }: {
       </table>
       <p className="muted small">Plus the shared rulebook values (stop buffer 0.03%, max stop 0.60%, 2R target, pivot trailing). Change them in Settings.</p>
 
-      <h3>Latest backtest {bt && <span className="muted small">{bt.start_date} → {bt.end_date} · {(bt.underlyings ?? []).join(", ")}</span>}</h3>
-      {bt ? (
-        <>
-          <StatLine bt={s.backtest} merged={s.backtest_merged_trades} units={bt.units} />
-          {s.backtest && (
-            <p className="small muted">Avg win {money(s.backtest.avg_win, bt.units)} · avg loss {money(s.backtest.avg_loss, bt.units)} · expectancy {money(s.backtest.expectancy, bt.units)} · avg {s.backtest.avg_r ?? "—"}R
-              {s.backtest_merged_trades > 0 && ` · plus ${s.backtest_merged_trades} merged with other strategies`}</p>
-          )}
-          <Link className="small" to="/backtests">Open Backtests →</Link>
-        </>
-      ) : <p className="muted small">No finished backtest yet.</p>}
-
-      <h3>Signals <span className="muted small">last {cat.signal_stats_days} days</span></h3>
-      <p className="small">
-        {s.signals.confirmed} confirmed · {s.signals.rejected} rejected · {s.signals.research} research
-        {s.signals.last_date && <span className="muted"> · last {s.signals.last_date}</span>}
-      </p>
-      <Link className="small" to="/signals">Open Signals →</Link>
+      <Results s={s} cat={cat} />
     </aside>
   );
 }
@@ -204,7 +253,8 @@ function Detail({ s, g, cat, onToggle, busy }: {
 export function Strategies() {
   const cat = useApi<StrategyCatalogue>("/strategies");
   const [side, setSide] = useState<Side>("all");
-  const [family, setFamily] = useState<Family | "all">("all");
+  const [family, setFamily] = useState<Fam | "all">("all");
+  const nav = useNavigate();
   const [onlyOn, setOnlyOn] = useState(false);
   const [q, setQ] = useState("");
   const [sel, setSelState] = useState<string>(() => localStorage.getItem("qe.strategies.sel") ?? "S01");
@@ -215,9 +265,9 @@ export function Strategies() {
   const list = useMemo(() => (cat.data?.strategies ?? []).filter((s) => {
     const g = GUIDE[s.strategy_id];
     if (side !== "all" && s.direction !== side) return false;
-    if (family !== "all" && g?.family !== family) return false;
+    if (family !== "all" && famOf(s) !== family) return false;
     if (onlyOn && !s.enabled) return false;
-    const text = `${s.strategy_id} ${s.name} ${g?.idea ?? ""}`.toLowerCase();
+    const text = `${s.strategy_id} ${s.name} ${g?.idea ?? ""} ${s.custom ? `${s.custom.description} ${s.custom.summary.join(" ")}` : ""}`.toLowerCase();
     return !q || text.includes(q.toLowerCase());
   }), [cat.data, side, family, onlyOn, q]);
 
@@ -229,6 +279,16 @@ export function Strategies() {
     setBusy(true);
     try {
       await api("/settings/strategies", { method: "PUT", body: { values: { enabled: next }, confirm: true } });
+      setError(null);
+      cat.reload();
+    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  }
+
+  async function remove(s: StrategyInfo) {
+    if (!window.confirm(`Delete ${s.name}? It is switched off and removed from the list; its past signals and backtests are kept.`)) return;
+    setBusy(true);
+    try {
+      await api(`/custom-strategies/${s.strategy_id}`, { method: "DELETE" });
       setError(null);
       cat.reload();
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
@@ -247,11 +307,12 @@ export function Strategies() {
         <div>
           <h1>Strategies</h1>
           <p className="muted small">
-            The 15 approved pattern strategies from the strategy rulebook{d && ` v${d.rulebook_version}`}. Every trade is paper-only;
-            disabled strategies still run in replays and backtests as research.
+            The 15 approved pattern strategies from the strategy rulebook{d && ` v${d.rulebook_version}`}, plus the ones you build.
+            Every trade is paper-only; disabled strategies still run in replays and backtests as research.
           </p>
         </div>
         <div className="sg-tiles">
+          <button type="button" className="sb-new" onClick={() => nav("/strategies/new")}>+ New strategy</button>
           <div className="sg-tile"><span>Enabled</span><b>{onCount}<small> / {d?.strategies.length ?? 15}</small></b></div>
           <div className="sg-tile"><span>Confirmed signals</span><b>{conf}<small> {d ? `${d.signal_stats_days}d` : ""}</small></b></div>
           <div className="sg-tile"><span>Latest backtest</span><b className="sg-tile-sm">{bt ? `${bt.start_date} → ${bt.end_date}` : "none"}</b></div>
@@ -264,9 +325,9 @@ export function Strategies() {
             <button key={x} className={side === x ? "on" : ""} onClick={() => setSide(x)}>{x === "all" ? "All" : SIDE_LABEL[x]}</button>
           ))}
         </div>
-        <select value={family} onChange={(e) => setFamily(e.target.value as Family | "all")} aria-label="Family">
+        <select value={family} onChange={(e) => setFamily(e.target.value as Fam | "all")} aria-label="Family">
           <option value="all">All families</option>
-          {(Object.keys(FAMILIES) as Family[]).map((f) => <option key={f} value={f}>{FAMILIES[f]}</option>)}
+          {FAMILY_ORDER.map((f) => <option key={f} value={f}>{FAM_LABEL[f]}</option>)}
         </select>
         <label className="small"><input type="checkbox" checked={onlyOn} onChange={(e) => setOnlyOn(e.target.checked)} /> Enabled only</label>
         <input className="sg-search" type="search" placeholder="Search…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search strategies" />
@@ -280,21 +341,24 @@ export function Strategies() {
       <div className="sg-body">
         <div className="sg-groups">
           {FAMILY_ORDER.map((f) => {
-            const items = list.filter((s) => GUIDE[s.strategy_id]?.family === f);
-            if (!items.length) return null;
+            const items = list.filter((s) => famOf(s) === f);
+            const showNew = f === "custom" && (family === "all" || family === "custom") && !onlyOn && !q && side === "all";
+            if (!items.length && !showNew) return null;
             const info = FAMILY_INFO[f];
             return (
               <section key={f} className="sg-group" style={{ "--fam": info.color } as CSSProperties}>
                 <header className="sg-group-head">
                   <span className="sg-fam-icon" aria-hidden>{info.icon}</span>
                   <div>
-                    <h2>{FAMILIES[f]} <span className="muted small">{items.length}</span></h2>
+                    <h2>{FAM_LABEL[f]} <span className="muted small">{items.length}</span></h2>
                     <p className="muted small">{info.blurb}</p>
                   </div>
                 </header>
                 <div className="sg-grid">
                   {items.map((s) => {
                     const g = GUIDE[s.strategy_id];
+                    const cu = s.custom;
+                    if (!g && !cu) return null;
                     const edge = edgeOf(s.backtest);
                     return (
                       <article key={s.strategy_id}
@@ -311,22 +375,39 @@ export function Strategies() {
                           </div>
                           <Toggle on={s.enabled} busy={busy} label={`Enable ${s.name}`} onChange={() => void toggle(s)} />
                         </div>
-                        <PatternSketch s={g.sketch} title={s.name} />
-                        <p className="sg-idea">{g.idea}</p>
+                        {cu ? (
+                          <div className="sb-rules">
+                            <span className="sb-rules-h">{s.direction === "LONG" ? "Buy" : "Sell"} when</span>
+                            <ul>{cu.summary.slice(0, 4).map((x, i) => <li key={i}>{x}</li>)}</ul>
+                            {cu.summary.length > 4 && <span className="muted small">+{cu.summary.length - 4} more</span>}
+                            <span className="sb-rules-stop">Stop: {cu.stop.toLowerCase()}</span>
+                          </div>
+                        ) : <PatternSketch s={g.sketch} title={s.name} />}
+                        <p className="sg-idea">{cu ? cu.description || "Your own strategy." : g.idea}</p>
                         <div className="sg-meta small">
                           <span className={`sg-edge ${edge.tone}`} title={edge.title}>{edge.label}</span>
-                          <span className="muted">⏱ {s.allowed_sessions ? s.allowed_sessions.map((x) => SESSION_LABEL[x] ?? x).join(" + ") : "Until 15:00"}</span>
+                          <span className="muted">⏱ {cu?.window ? `${cu.window.start.slice(0, 5)}–${cu.window.end.slice(0, 5)}` : s.allowed_sessions ? s.allowed_sessions.map((x) => SESSION_LABEL[x] ?? x).join(" + ") : "Until 15:00"}</span>
                         </div>
                         <StatLine bt={s.backtest} merged={s.backtest_merged_trades} units={bt?.units} />
                       </article>
                     );
                   })}
+                  {showNew && (
+                    <button type="button" className="card sg-card sb-newcard" onClick={() => nav("/strategies/new")}>
+                      <span className="sb-plus">+</span>
+                      <b>Build a strategy</b>
+                      <span className="muted small">Combine price, levels, indicators and candle patterns. Test it on a day, then backtest and paper trade it.</span>
+                    </button>
+                  )}
                 </div>
               </section>
             );
           })}
         </div>
-        {selected && d && GUIDE[selected.strategy_id] && (
+        {selected && d && selected.custom && (
+          <CustomDetail s={selected} cat={d} busy={busy} onToggle={() => void toggle(selected)} onDelete={() => void remove(selected)} />
+        )}
+        {selected && d && !selected.custom && GUIDE[selected.strategy_id] && (
           <Detail s={selected} g={GUIDE[selected.strategy_id]} cat={d} busy={busy}
                   onToggle={() => void toggle(selected)} />
         )}

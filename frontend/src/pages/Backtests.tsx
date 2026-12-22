@@ -78,7 +78,7 @@ function NewRun({ onCreated }: { onCreated: (id: string) => void }) {
         Strategies (none ticked = those enabled in Settings):{" "}
         {catalogue.data?.strategies.map((s) => (
           <label key={s.strategy_id} className="check" title={s.name} style={{ marginRight: ".6rem" }}>
-            <input type="checkbox" checked={picked.includes(s.strategy_id)} onChange={() => setPicked(toggle(picked, s.strategy_id))} /> {s.strategy_id}
+            <input type="checkbox" checked={picked.includes(s.strategy_id)} onChange={() => setPicked(toggle(picked, s.strategy_id))} /> {s.custom ? s.name : s.strategy_id}
           </label>
         ))}
       </p>

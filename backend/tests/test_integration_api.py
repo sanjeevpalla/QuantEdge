@@ -96,6 +96,48 @@ def test_strategy_catalogue_lists_all_fifteen_with_stats(client):
     assert set(s11["signals"]) == {"confirmed", "rejected", "research", "last_date"}
 
 
+def test_strategy_builder_crud_enable_and_archive(client):
+    csrf = _login(client)
+    h = {"X-CSRF-Token": csrf}
+    definition = {"direction": "LONG", "conditions": [
+        {"kind": "compare", "left": {"type": "candle", "field": "close"}, "op": ">", "right": {"type": "level",
+                                                                                              "name": "pdh"}}]}
+    bad = client.post("/api/v1/custom-strategies", json={"name": "Bad", "definition": {"direction": "LONG",
+                                                                                       "conditions": []}}, headers=h)
+    assert bad.status_code == 422
+    r = client.post("/api/v1/custom-strategies", json={"name": "PDH break", "definition": definition}, headers=h)
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
+    assert sid == "C001" and r.json()["summary"] == ["candle close is above Previous day high"]
+    dup = client.post("/api/v1/custom-strategies", json={"name": "pdh BREAK", "definition": definition}, headers=h)
+    assert dup.status_code == 409
+
+    cat = client.get("/api/v1/strategies").json()["strategies"]
+    mine = next(s for s in cat if s["strategy_id"] == sid)
+    assert mine["custom"]["summary"] and mine["enabled"] is False and len(cat) == 16
+
+    on = client.put("/api/v1/settings/strategies", json={"values": {"enabled": [sid]}, "confirm": True}, headers=h)
+    assert on.status_code == 200, on.text
+
+    up = client.put(f"/api/v1/custom-strategies/{sid}", json={"name": "PDH break", "definition": {
+        **definition, "max_signals_per_day": 2}}, headers=h)
+    assert up.status_code == 200 and up.json()["version"] == 2
+
+    pv = client.post("/api/v1/custom-strategies/preview", json={"definition": definition, "underlying": "NIFTY",
+                                                                "date": "2026-12-18"}, headers=h)
+    assert pv.status_code == 200 and "signals" in pv.json()
+
+    bt = client.post("/api/v1/backtests", json={"start_date": "2026-12-14", "end_date": "2026-12-12",
+                                                "strategies": [sid]}, headers=h)
+    assert bt.status_code == 422 and "unknown strategies" not in bt.text  # id accepted; only the dates are wrong
+
+    gone = client.delete(f"/api/v1/custom-strategies/{sid}", headers=h)
+    assert gone.status_code == 200
+    assert sid not in client.get("/api/v1/settings").json()["config"]["strategies"]["enabled"]
+    assert all(s["strategy_id"] != sid for s in client.get("/api/v1/strategies").json()["strategies"])
+    assert client.get(f"/api/v1/custom-strategies/{sid}").status_code == 404
+
+
 def test_audit_log_is_append_only(client):
     from sqlalchemy.exc import DBAPIError
 

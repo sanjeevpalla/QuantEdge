@@ -173,6 +173,11 @@ class ContextSection(_Strict):
 
 
 STRATEGY_IDS = tuple(f"S{i:02d}" for i in range(1, 16))
+CUSTOM_ID = re.compile(r"^C\d{3}$")  # user-built strategies (strategy builder)
+
+
+def is_strategy_id(x: str) -> bool:
+    return x in STRATEGY_IDS or bool(CUSTOM_ID.match(x))
 
 
 class StrategiesSection(_Strict):
@@ -184,7 +189,7 @@ class StrategiesSection(_Strict):
     @field_validator("enabled")
     @classmethod
     def _known(cls, v: list[str]) -> list[str]:
-        unknown = sorted(set(v) - set(STRATEGY_IDS))
+        unknown = sorted(x for x in set(v) if not is_strategy_id(x))
         if unknown:
             raise ValueError(f"unknown strategy ids: {unknown}")
         return sorted(set(v))

@@ -70,6 +70,48 @@ export interface StrategyInfo {
   signals: { confirmed: number; rejected: number; research: number; last_date: string | null };
   backtest: BacktestStats | null;
   backtest_merged_trades: number;
+  custom?: {
+    description: string; summary: string[]; stop: string; window: { start: string; end: string } | null;
+    max_signals_per_day: number | null; definition: StrategyDefinition;
+  };
+}
+
+// ---- strategy builder
+export type Operand =
+  | { type: "candle"; field: "open" | "high" | "low" | "close"; ago: number }
+  | { type: "level"; name: string }
+  | { type: "indicator"; name: "ema" | "sma" | "rsi"; period: number }
+  | { type: "metric"; name: string }
+  | { type: "number"; value: string };
+
+export type Condition =
+  | { kind: "compare"; left: Operand; op: string; right: Operand; tolerance_pct?: string }
+  | { kind: "pattern"; pattern: string; ago: number };
+
+export interface StrategyDefinition {
+  direction: "LONG" | "SHORT";
+  conditions: Condition[];
+  window: { start: string; end: string };
+  max_signals_per_day: number;
+  stop: { type: "candle" | "level" | "percent" | "points"; level?: string | null; value?: string | null };
+  cross_index: "OFF" | "BLOCK_ON_OPPOSING_MAJOR_LEVEL" | "CONFIRM" | "NEUTRAL_ALLOWED";
+}
+
+export interface CustomStrategyOut {
+  id: string; name: string; description: string; direction: string; version: number;
+  definition: StrategyDefinition; summary: string[]; stop: string;
+}
+
+export interface Choice { value: string; label: string }
+export interface BuilderCatalog {
+  levels: Choice[]; metrics: Choice[]; patterns: Choice[]; ops: Choice[]; indicators: Choice[];
+  candle_fields: string[]; max_conditions: number;
+}
+
+export interface PreviewOut {
+  candles: number; notes: string[];
+  signals: { status: string; candle_ts: string; candle_number: number; direction: string | null; entry: string | null;
+    stop: string | null; stop_basis: string | null; targets: SignalTarget[]; reason_codes: string[]; explanation: string }[];
 }
 
 export interface BacktestStats {

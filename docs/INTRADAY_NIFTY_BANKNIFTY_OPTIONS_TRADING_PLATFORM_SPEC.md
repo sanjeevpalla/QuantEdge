@@ -504,6 +504,30 @@ Feature flags are the `strategies.enabled` list in Settings: changes need confir
 
 Strategies evaluate only candles inside 09:15–15:30 IST. Since December 2026, index feeds print flat, zero-volume bars after 15:30 and options trade until 15:45 on non-expiry days. Those late bars are reference-only: they are excluded from coverage counts and from strategy evaluation, and no entry rule uses them (the last entry time is 15:00).
 
+### 9.5 Strategy builder (user-built strategies, 2026-12-22)
+
+The owner can build their own strategies in the dashboard (Strategies → New strategy, `/strategies/new`). These are the owner's own rules, so saving one is its approval (§4.4 governs the book's rules).
+
+- **Storage:** table `custom_strategies` (Alembic 0009): id `C001`-`C999`, name (unique among live ones), description, direction, `version` (bumped on every save; the rule version is `1.0.<version>`, so it is part of every dedupe key), the definition (JSONB), `archived`. Deleting archives the row and removes it from `strategies.enabled`; its signals and backtests are kept. Every create, update and archive is written to `audit_log`.
+- **Definition** (`app/strategies/custom.py`, strict Pydantic): one direction (LONG or SHORT); 1-10 conditions that must all hold on a final 5-minute candle; a time window of trigger-candle closes inside 09:20-15:30 (default 09:20-15:00, never after `session.last_entry_time`); 1-5 signals a day; a stop rule; a cross-index mode (off by default, or one of §9.2's modes).
+  - **Comparisons:** left operand, operator (above, below, at or above, at or below, crosses above, crosses below, within x% of), right operand.
+    - Operands: a candle's open/high/low/close (this candle or up to 5 back, reaching into the previous sessions); a context level (PDH, PDL, previous close, CPR top/bottom/pivot, daily/weekly/monthly pivots, today's open, today's high/low before this candle, the first candle's OHLC once it has closed, the previous day's first-candle high/low); EMA, SMA or RSI (Wilder) of 5-minute closes, period 2-200, computed over the previous sessions and today; a metric (gap %, change % from the previous close, body % of range, range %, CPR width %, candle number); a number.
+    - "Crosses" compares with the previous candle.
+  - **Candle patterns:** green, red, doji, strong, marubozu, bullish/bearish pin bar, using the rulebook §2.7 definitions, on this candle or up to 5 back.
+  - **Missing values:** a value that cannot be computed (no history, or the first candle not yet closed) makes its condition false. Nothing is filled in.
+  - **Stops:** beyond the signal candle (default), beyond a level, or a percent or number of points from entry. The shared buffer (0.03%) and maximum distance (0.60%) apply, so a wider stop is rejected with `STOP_TOO_WIDE`.
+  - **Exit:** the shared target and exit policy (§2.9 of the rulebook: 2R reference, pivot trailing stop, square-off).
+- **Triggering:** a signal fires on the first candle in the window where every condition holds, and again only after the conditions have stopped holding (one trigger per run of qualifying candles), up to the daily limit. Candles outside the window never qualify. Triggers go through the same `Strategy.trigger` checks as S01-S15.
+- **Integration:** `build_strategies(db=...)` adds the live custom strategies, so the live engine (`replay_day`), research replays and backtests run them exactly like S01-S15. They can be enabled for paper trading (`strategies.enabled` accepts `C###` ids), picked in backtests, and they appear in `GET /api/v1/strategies` (with `custom`: description, plain-language summary, stop, window, definition) and in signals, option setups, the risk engine and paper positions under their id.
+- **API:**
+  - `GET /api/v1/custom-strategies/catalog` returns the building blocks;
+  - `GET`/`POST /api/v1/custom-strategies` list and create; `GET`/`PUT`/`DELETE /api/v1/custom-strategies/{id}` read, update and archive;
+  - `POST /api/v1/custom-strategies/preview` runs a draft over one stored NIFTY or BANKNIFTY day without saving it.
+- **Dashboard:**
+  - The builder has templates (previous-day-high breakout, EMA 9/21 crossover, RSI oversold bounce, first-candle low breakdown), a condition editor, timing and risk sections, and a "Test on a day" panel.
+  - The Strategies page shows a "My strategies" group (with a "Build a strategy" card), the plain-language rules on each card, and a right-hand panel with Edit, Delete, the enable switch, backtest results and signal counts.
+- **Scope:** custom strategies run on NIFTY and BANKNIFTY, like the book strategies. FINNIFTY and MIDCPNIFTY remain chart and research data.
+
 ## 10. Options selection and payoff engine
 
 ### 10.1 Mapping spot signals to option contracts

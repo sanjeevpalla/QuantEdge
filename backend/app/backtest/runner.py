@@ -34,7 +34,7 @@ from app.options.charges import SCHEDULES
 from app.options.service import setup_params
 from app.risk.engine import DayRisk, RiskLimits
 from app.risk.trailing import trail_levels
-from app.settings.schema import RETIRED_RISK_KEYS, SPEC_MAX_TRADES_PER_DAY, STRATEGY_IDS
+from app.settings.schema import RETIRED_RISK_KEYS, SPEC_MAX_TRADES_PER_DAY, STRATEGY_IDS, is_strategy_id
 from app.settings.service import get_active
 from app.strategies.config import load_shared, load_strategy_configs
 from app.strategies.engine import run_day
@@ -78,14 +78,15 @@ class BacktestRequest(BaseModel):
             raise ValueError("end_date is before start_date")
         if (self.end_date - self.start_date).days > 800:
             raise ValueError("at most about two years per run")
-        unknown = sorted(set(self.strategies) - set(STRATEGY_IDS))
+        unknown = sorted(x for x in set(self.strategies) if not is_strategy_id(x))
         if unknown:
             raise ValueError(f"unknown strategies {unknown}")
         return self
 
 
-def versions(settings_version: int) -> dict:
+def versions(settings_version: int, strategies: dict | None = None) -> dict:
     rules = {c.strategy_id: c.version for c in load_strategy_configs().values()}
+    rules.update({sid: s.version for sid, s in (strategies or {}).items()})
     return {
         "code": os.environ.get("BUILD_SHA", "unknown"),
         "rulebook": load_shared().version,
@@ -194,7 +195,7 @@ def execute(db: Session, run: BacktestRun, client: FyersHistoryClient | None, lo
     settings_version, config = get_active(db)
     today = now_utc().astimezone(IST).date()
     p = _sim_params(config, req)
-    strategies = build_strategies()
+    strategies = build_strategies(db=db)
     capital = Decimal(req.capital_inr or config.capital.initial_capital_inr)
     max_trades = req.max_trades_per_day or config.risk.max_trades_per_day
     spot_only = req.mode == "UNDERLYING_SIGNAL_BACKTEST"
@@ -262,7 +263,7 @@ def execute(db: Session, run: BacktestRun, client: FyersHistoryClient | None, lo
         "option_contract_days": cov,
         "reconciliation": "SINGLE_SOURCE (FYERS); CONFLICT days would be excluded",
     }
-    run.versions = versions(settings_version)
+    run.versions = versions(settings_version, strategies)
     run.assumptions = assumptions(req, p, spot_only)
     for i, r in enumerate(sorted(results, key=lambda r: (r.signal.entry_ts, r.signal.key))):
         db.add(

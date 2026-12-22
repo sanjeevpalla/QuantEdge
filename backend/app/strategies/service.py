@@ -68,7 +68,7 @@ def replay_day(db: Session, d: date, underlying: str, research: bool = False,
     candles, sctx, notes = build_context(db, underlying, d)
     if sctx is None or not candles:
         return [], notes + ([] if candles else ["NO_CANDLES"])
-    signals = run_day(underlying, candles, sctx, build_strategies(), config.strategies.enabled, research=research)
+    signals = run_day(underlying, candles, sctx, build_strategies(db=db), config.strategies.enabled, research=research)
     if store:
         save_signals(db, signals, sctx, mode=mode, settings_version=version)
     return signals, notes
