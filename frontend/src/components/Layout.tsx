@@ -26,7 +26,6 @@ export function Layout() {
         {NAV.map((n) => (
           <NavLink key={n.to} to={n.to}>{n.label}</NavLink>
         ))}
-        <p className="nav-note">V1 is paper-only: every trade here is simulated.</p>
       </nav>
       <main className="content"><Outlet /></main>
     </div>

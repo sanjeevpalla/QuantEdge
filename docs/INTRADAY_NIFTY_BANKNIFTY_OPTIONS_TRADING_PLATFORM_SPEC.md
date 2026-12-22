@@ -738,7 +738,7 @@ Send follow-up alerts for paper entry, exit, stop, target, invalidation, data di
 
 ### 14.3 Dashboard safety
 
-- Display mode prominently: `BACKTEST`, `LIVE PAPER`, `PAUSED`. (2026-12-22: the "PAPER MODE — NO REAL ORDERS ARE SENT" header banner was removed at the user's request; the paper engine mode is shown on the Paper Trading page and the sidebar keeps the paper-only note.)
+- Display mode prominently: `BACKTEST`, `LIVE PAPER`, `PAUSED`. (2026-12-22: the "PAPER MODE — NO REAL ORDERS ARE SENT" header banner was removed at the user's request; the sidebar paper-only note was removed too; the paper engine mode is shown on the Paper Trading page.)
 - No real-order action in V1.
 - Require confirmation for changing risk limits or strategy rules.
 - Audit every configuration change with old/new value and timestamp.
