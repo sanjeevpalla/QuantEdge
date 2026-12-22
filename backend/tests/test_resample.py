@@ -17,6 +17,8 @@ def test_buckets_start_at_the_session_open():
     assert bucket_start(t, 15) == datetime(2026, 12, 22, 10, 15, tzinfo=IST)
     assert bucket_start(t, 60) == datetime(2026, 12, 22, 10, 15, tzinfo=IST)  # hours run 09:15, 10:15, ...
     assert bucket_start(datetime(2026, 12, 22, 10, 14, tzinfo=IST), 60) == datetime(2026, 12, 22, 9, 15, tzinfo=IST)
+    assert bucket_start(datetime(2026, 12, 22, 13, 10, tzinfo=IST), 240) == datetime(2026, 12, 22, 9, 15, tzinfo=IST)
+    assert bucket_start(datetime(2026, 12, 22, 15, 25, tzinfo=IST), 240) == datetime(2026, 12, 22, 13, 15, tzinfo=IST)
     assert bucket_start(t, 0) == datetime(2026, 12, 22, 9, 15, tzinfo=IST)
 
 

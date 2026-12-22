@@ -1,8 +1,8 @@
 """Chart timeframes from stored candles (dashboard Live Chart).
 
 Intraday buckets start at the 09:15 IST session open, as NSE charts do (15m: 09:15, 09:30, ...; 1h: 09:15, 10:15,
-..., the last one shorter). Daily bars are one per trading date. Only stored candles are combined: a bucket with
-no candles is absent, never filled in.
+..., the last one shorter; 4h: 09:15 and 13:15). Daily bars are one per trading date. Only stored candles are
+combined: a bucket with no candles is absent, never filled in.
 """
 
 from dataclasses import dataclass
@@ -15,7 +15,7 @@ from app.core.clock import IST, SESSION_OPEN, in_regular_session
 # timeframe -> (stored timeframe it is built from, minutes per bucket; 0 = one bar per trading date)
 TIMEFRAMES: dict[str, tuple[str, int]] = {
     "1m": ("1m", 1), "3m": ("1m", 3), "5m": ("5m", 5), "15m": ("5m", 15), "30m": ("5m", 30),
-    "1h": ("5m", 60), "1D": ("5m", 0),
+    "1h": ("5m", 60), "4h": ("5m", 240), "1D": ("5m", 0),
 }
 
 

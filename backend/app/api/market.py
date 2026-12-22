@@ -63,7 +63,7 @@ def overview(db: Session = Depends(get_db), redis: Redis = Depends(get_redis), _
     return out
 
 
-MAX_DAYS = {"1m": 5, "3m": 10, "5m": 60, "15m": 120, "30m": 250, "1h": 400, "1D": 1500}
+MAX_DAYS = {"1m": 5, "3m": 10, "5m": 60, "15m": 120, "30m": 250, "1h": 400, "4h": 800, "1D": 1500}
 
 
 def _one_minute_bars(db: Session, inst, symbol: str, start: date, end: date, today: date) -> list[Bar]:
@@ -96,7 +96,8 @@ def _one_minute_bars(db: Session, inst, symbol: str, start: date, end: date, tod
 
 @router.get("/candles")
 def candles(underlying: ChartUnderlying, day: date | None = Query(None, alias="date"),
-            days: int = Query(1, ge=1, le=1500), timeframe: Literal["1m", "3m", "5m", "15m", "30m", "1h", "1D"] = "5m",
+            days: int = Query(1, ge=1, le=1500),
+            timeframe: Literal["1m", "3m", "5m", "15m", "30m", "1h", "4h", "1D"] = "5m",
             db: Session = Depends(get_db), _: str = Depends(current_owner)) -> dict:
     """Index candles for the `days` trading days up to `date`, in `timeframe` (built from stored candles; see
     app.market_data.resample)."""
