@@ -6,6 +6,7 @@ import {
 } from "../lib/api";
 import { useApi } from "../lib/useApi";
 import { useToast } from "../components/Dialogs";
+import { EquityBuilder } from "./EquityBuilder";
 import { PremiumBuilder } from "./PremiumBuilder";
 
 const istToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
@@ -306,7 +307,40 @@ export function StrategyBuilder() {
   const kind = id ? savedKind : params.get("kind") === "premium" ? "premium_breakout" : "signal";
   if (err) return <p className="error">{err}</p>;
   if (!kind) return <p className="muted">Loading…</p>;
-  return kind === "premium_breakout" ? <PremiumBuilder key={id ?? "new-premium"} /> : <SignalBuilder key={id ?? "new"} />;
+  const form = kind === "premium_breakout" ? <PremiumBuilder key={id ?? "new-premium"} /> : <SignalBuilder key={id ?? "new"} />;
+  if (id) return form;  // editing keeps its own kind
+  return <NewStrategy equity={params.get("market") === "equity"} kind={kind}>{form}</NewStrategy>;
+}
+
+/** New strategy: an Equity tab (stocks, planned) and an Options tab (both option strategy kinds). */
+function NewStrategy({ equity, kind, children }: { equity: boolean; kind: string; children: React.ReactNode }) {
+  const nav = useNavigate();
+  return (
+    <div className="nb">
+      <p className="small"><Link to="/strategies">← Strategies</Link></p>
+      <div className="nb-tabs" role="tablist" aria-label="Strategy type">
+        <button type="button" role="tab" aria-selected={equity} className={equity ? "on" : ""} onClick={() => nav("/strategies/new?market=equity")}>
+          <b>Equity trading strategy</b><span>NSE stocks · coming later</span>
+        </button>
+        <button type="button" role="tab" aria-selected={!equity} className={!equity ? "on" : ""} onClick={() => nav("/strategies/new")}>
+          <b>Options trading strategy</b><span>NIFTY, BANKNIFTY and more · paper and backtest</span>
+        </button>
+      </div>
+      {equity ? <EquityBuilder /> : (
+        <>
+          <div className="nb-kinds" role="radiogroup" aria-label="Options strategy kind">
+            <button type="button" role="radio" aria-checked={kind === "signal"} className={kind === "signal" ? "on" : ""} onClick={() => nav("/strategies/new")}>
+              <b>Index chart signal</b><span>Rules on the index's 5-minute candles; each signal is traded as an option</span>
+            </button>
+            <button type="button" role="radio" aria-checked={kind === "premium_breakout"} className={kind === "premium_breakout" ? "on" : ""} onClick={() => nav("/strategies/new?kind=premium")}>
+              <b>Option premium breakout</b><span>Pick contracts by premium at a set time, buy the breakout (e.g. BTST 9:20)</span>
+            </button>
+          </div>
+          {children}
+        </>
+      )}
+    </div>
+  );
 }
 
 function SignalBuilder() {
@@ -361,8 +395,8 @@ function SignalBuilder() {
     <div className="sb">
       <div className="sb-head">
         <div>
-          <p className="small"><Link to="/strategies">← Strategies</Link></p>
-          <h1>{editing ? `Edit ${name || "strategy"}` : "New strategy"}</h1>
+          {editing && <p className="small"><Link to="/strategies">← Strategies</Link></p>}
+          <h1>{editing ? `Edit ${name || "strategy"}` : "New index-signal strategy"}</h1>
           {editing && version > 0 && <div className="sg-version">Version {version} · saving makes a new version and keeps this one</div>}
           <p className="muted small">
             A signal fires on the first 5-minute candle close where every condition holds. Saved strategies join the
@@ -384,10 +418,6 @@ function SignalBuilder() {
               <section className="card">
                 <h2>Start from a template <span className="muted small">optional</span></h2>
                 <div className="sb-templates">
-                  <button type="button" className="sb-template" title="Different kind: picks option contracts by premium at a set time and buys a premium breakout"
-                          onClick={() => nav("/strategies/new?kind=premium")}>
-                    <b>Option premium breakout (BTST)</b><span>09:20 pick by premium, buy at 1.5×, stop 0.5×, hold overnight. Its own settings form.</span>
-                  </button>
                   {TEMPLATES.map((t) => (
                     <button type="button" key={t.name} className="sb-template" title={t.description}
                             onClick={() => { setDef(t.def); if (!name) setName(t.name); if (!description) setDescription(t.description); }}>

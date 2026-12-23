@@ -122,7 +122,7 @@ export function PremiumBuilder() {
     <div className="sb">
       <div className="sb-head">
         <div>
-          <p className="small"><Link to="/strategies">← Strategies</Link></p>
+          {editing && <p className="small"><Link to="/strategies">← Strategies</Link></p>}
           <h1>{editing ? `Edit ${name || "strategy"}` : "New premium breakout strategy"}</h1>
           {editing && version > 0 && <div className="sg-version">Version {version} · saving makes a new version and keeps this one</div>}
           <p className="muted small">

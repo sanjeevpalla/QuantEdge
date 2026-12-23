@@ -595,3 +595,25 @@ button.toast-x:hover { color: var(--text); background: none; }
 .bt-accounts td { vertical-align: middle; }
 .bt-accounts .acct-fields { min-width: 26rem; }
 .acct-table td, .acct-table th { font-size: .85rem; }
+
+/* New strategy page: Equity / Options tabs and the options kind switch */
+.nb > .small { margin: 0 0 .5rem; }
+.nb-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; border-bottom: 1px solid var(--line); margin-bottom: 1rem; }
+.nb-tabs button { display: flex; flex-direction: column; align-items: flex-start; gap: .15rem; padding: .7rem 1rem .8rem; background: none; border: 0;
+  border-bottom: 3px solid transparent; border-radius: 0; font: inherit; color: var(--muted); text-align: left; cursor: pointer; margin-bottom: -1px; }
+.nb-tabs button b { font-size: 1.02rem; font-weight: 650; }
+.nb-tabs button span { font-size: .8rem; font-weight: 500; }
+.nb-tabs button:hover { color: var(--text); background: var(--panel-2); }
+.nb-tabs button.on { color: var(--accent); border-bottom-color: var(--accent); }
+.nb-tabs button.on span { color: var(--muted); }
+.nb-kinds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; margin-bottom: 1rem; }
+.nb-kinds button { display: flex; flex-direction: column; align-items: flex-start; gap: .2rem; padding: .65rem .85rem; border: 1px solid var(--line);
+  border-radius: 10px; background: #fff; font: inherit; color: var(--text); text-align: left; cursor: pointer; }
+.nb-kinds button span { font-size: .8rem; color: var(--muted); }
+.nb-kinds button:hover { border-color: #94a3b8; }
+.nb-kinds button.on { border-color: var(--accent); background: var(--accent-50); box-shadow: 0 0 0 1px var(--accent) inset; }
+.eq-banner { display: flex; gap: .6rem; align-items: baseline; padding: .6rem .85rem; margin-bottom: 1rem; border: 1px solid #f5d28a;
+  background: #fffaeb; border-radius: 10px; font-size: .88rem; color: #7a4d00; }
+.eq-form { border: 0; padding: 0; margin: 0; min-width: 0; }
+.eq-form:disabled input, .eq-form:disabled select { background: var(--panel-2); color: var(--muted); cursor: not-allowed; }
+@media (max-width: 760px) { .nb-tabs, .nb-kinds { grid-template-columns: 1fr; } }
