@@ -638,3 +638,8 @@ button.toast-x:hover { color: var(--text); background: none; }
 .ol-opt { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; min-height: 2.1rem; }
 .ol-opt-h { width: 9.5rem; font-size: .86rem; font-weight: 550; flex: none; }
 .ol-opt input[type=number] { width: 6.5rem; }
+
+/* strategies page market tabs */
+.sg-tab-n { font-style: normal; font-size: .74rem; font-weight: 600; color: var(--muted); background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; padding: 0 .45rem; margin-left: .35rem; vertical-align: 2px; }
+.sg-empty-tab { display: grid; gap: .4rem; justify-items: center; margin-bottom: 1rem; }
+.sg-empty-tab b { color: var(--text); font-size: 1rem; }

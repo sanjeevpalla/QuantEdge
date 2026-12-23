@@ -323,7 +323,7 @@ export function OptionLegsBuilder() {
         : await api<CustomStrategyOut>("/custom-strategies", { method: "POST", body });
       localStorage.setItem("qe.strategies.sel", s.id);
       if (id) toast("success", `Saved as version ${s.version}`, `Version ${version} is kept as it was.`);
-      nav("/strategies");
+      nav("/strategies?type=options");
     } catch (e) { setError(errorText(e)); } finally { setSaving(false); }
   }
 
@@ -332,7 +332,7 @@ export function OptionLegsBuilder() {
     <div className="sb">
       <div className="sb-head">
         <div>
-          {editing && <p className="small"><Link to="/strategies">← Strategies</Link></p>}
+          {editing && <p className="small"><Link to="/strategies?type=options">← Strategies</Link></p>}
           <h1>{editing ? `Edit ${name || "strategy"}` : "New option strategy"}</h1>
           {editing && version > 0 && <div className="sg-version">Version {version} · saving makes a new version and keeps this one</div>}
           <p className="muted small">
@@ -341,7 +341,7 @@ export function OptionLegsBuilder() {
           </p>
         </div>
         <div className="sb-actions">
-          <Link to="/strategies" className="sb-cancel">Cancel</Link>
+          <Link to="/strategies?type=options" className="sb-cancel">Cancel</Link>
           <button type="button" onClick={() => void save()} disabled={saving || !loaded || !dirty || !name.trim()}
                   title={!name.trim() ? "Give the strategy a name" : dirty ? undefined : "Change a setting to save a new version"}>
             {saving ? "Saving…" : editing ? "Save as new version" : "Save strategy"}

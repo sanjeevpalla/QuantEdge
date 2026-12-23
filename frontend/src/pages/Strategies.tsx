@@ -1,5 +1,5 @@
 import { type CSSProperties, type ReactNode, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   accountsOf, api, ApiError, DEFAULT_ACCOUNT, type BacktestStats, type OptionLegsDefinition, type PremiumDefinition, type SettingsOut, type StrategyAccount,
   type StrategyCatalogue, type StrategyInfo,
@@ -397,12 +397,50 @@ function Detail({ s, g, cat, onToggle, busy, tab, setTab, account }: {
   );
 }
 
+// ---- market tabs: Equity, and Derivatives with Index, Options and Futures
+type Market = "equity" | "derivatives";
+type DerivType = "index" | "options" | "futures";
+/** Where a strategy is listed. The 15 book strategies and index-condition strategies trade index signals: Index.
+ * Premium-breakout and multi-leg strategies pick option contracts themselves: Options. No equity or futures
+ * strategy kind exists yet. */
+const placeOf = (s: StrategyInfo): [Market, DerivType | null] => {
+  const k = s.custom?.kind;
+  if (k === "premium_breakout" || k === "option_legs") return ["derivatives", "options"];
+  return ["derivatives", "index"];
+};
+const DERIV_TABS: [DerivType, string, string][] = [
+  ["index", "Index", "Signals on the index's 5-minute candles, traded as options"],
+  ["options", "Options", "Contracts picked by strike or premium, one or more legs"],
+  ["futures", "Futures", "Index futures · coming later"],
+];
+const NEW_URL: Record<string, string> = {
+  equity: "/strategies/new?market=equity", index: "/strategies/new", options: "/strategies/new?kind=legs",
+  futures: "/strategies/new?market=futures",
+};
+const NEW_TEXT: Record<string, string> = {
+  index: "Combine price, levels, indicators and candle patterns. Test it on a day, then backtest and paper trade it.",
+  options: "Buy or sell calls and puts in one or more legs: straddles, condors, BTST 9:20. Backtest and paper trade it.",
+};
+const EMPTY_TEXT: Record<string, [string, string]> = {
+  equity: ["No equity strategies yet", "Strategies that buy and sell NSE stocks in paper and backtest are planned. The builder page is a preview."],
+  futures: ["No futures strategies yet", "Index futures strategies are planned. The builder page is a preview."],
+};
+
 const SEARCH_ICON = (
   <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="M20 20l-4.2-4.2" /></svg>
 );
 
 export function Strategies() {
   const cat = useApi<StrategyCatalogue>("/strategies");
+  const [params, setParams] = useSearchParams();
+  const market: Market = params.get("market") === "equity" ? "equity" : "derivatives";
+  const dtype: DerivType = (["options", "futures"] as const).find((x) => x === params.get("type")) ?? "index";
+  const place = market === "equity" ? "equity" : dtype;
+  const go = (m: Market, t?: DerivType) => setParams(m === "equity" ? { market: "equity" } : t && t !== "index" ? { type: t } : {});
+  const inPlace = (s: StrategyInfo, m: Market = market, t: DerivType = dtype) => {
+    const [sm, st] = placeOf(s);
+    return sm === m && (m === "equity" || st === t);
+  };
   const [side, setSide] = useState<Side>("all");
   const [family, setFamily] = useState<Fam | "all">("all");
   const nav = useNavigate();
@@ -443,12 +481,13 @@ export function Strategies() {
 
   const list = useMemo(() => (cat.data?.strategies ?? []).filter((s) => {
     const g = GUIDE[s.strategy_id];
+    if (!inPlace(s)) return false;
     if (side !== "all" && s.direction !== side) return false;
     if (family !== "all" && famOf(s) !== family) return false;
     if (onlyOn && !s.enabled) return false;
     const text = `${s.strategy_id} ${s.name} ${g?.idea ?? ""} ${s.custom ? `${s.custom.description} ${s.custom.summary.join(" ")}` : ""}`.toLowerCase();
     return !q || text.includes(q.toLowerCase());
-  }), [cat.data, side, family, onlyOn, q]);
+  }), [cat.data, side, family, onlyOn, q, market, dtype]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   async function toggle(s: StrategyInfo) {
     if (!cat.data) return;
@@ -488,13 +527,17 @@ export function Strategies() {
   const d = cat.data;
   // The right panel always describes a strategy: the chosen one if it is still shown, else the first shown.
   const selected = list.find((s) => s.strategy_id === sel) ?? list[0] ?? null;
-  const total = d?.strategies.length ?? 15;
-  const onCount = d?.strategies.filter((s) => s.enabled).length ?? 0;
+  const here = (d?.strategies ?? []).filter((s) => inPlace(s));  // this tab's strategies, before the filters
+  const total = here.length;
+  const onCount = here.filter((s) => s.enabled).length;
   const bt = d?.latest_backtest;
-  const conf = d?.strategies.reduce((a, s) => a + s.signals.confirmed, 0) ?? 0;
-  const best = (d?.strategies ?? []).filter((s) => (s.backtest?.trades ?? 0) >= 10)
+  const conf = here.reduce((a, s) => a + s.signals.confirmed, 0);
+  const best = here.filter((s) => (s.backtest?.trades ?? 0) >= 10)
     .sort((a, b) => (pfNum(b.backtest) ?? 0) - (pfNum(a.backtest) ?? 0))[0];
-  const famCount = (f: Fam) => (d?.strategies ?? []).filter((s) => famOf(s) === f).length;
+  const famCount = (f: Fam) => here.filter((s) => famOf(s) === f).length;
+  const tabCount = (m: Market, t?: DerivType) => (d?.strategies ?? []).filter((s) => inPlace(s, m, t ?? "index")).length;
+  const fams = FAMILY_ORDER.filter((f) => famCount(f) > 0 || (f === "custom" && place !== "equity" && place !== "futures"));
+  const empty = EMPTY_TEXT[place];
 
   return (
     <div className="sg">
@@ -502,12 +545,32 @@ export function Strategies() {
         <div>
           <h1>Strategies</h1>
           <p className="lead">
-            The 15 approved pattern strategies from the strategy rulebook{d && ` v${d.rulebook_version}`}, plus the ones you build.
-            Disabled strategies still run in replays and backtests as research.
+            {place === "index" ? <>The 15 approved pattern strategies from the strategy rulebook{d && ` v${d.rulebook_version}`}, plus the index strategies you build. Disabled strategies still run in replays and backtests as research.</>
+              : place === "options" ? "Option strategies you build: contracts picked by strike or premium, bought or sold in one or more legs. Each trades in its own paper account."
+                : place === "futures" ? "Index futures strategies." : "Strategies that trade NSE stocks."}
           </p>
         </div>
-        <button type="button" className="primary sg-new" onClick={() => nav("/strategies/new")}><span aria-hidden>＋</span> New strategy</button>
+        <button type="button" className="primary sg-new" onClick={() => nav(NEW_URL[place])}><span aria-hidden>＋</span> New strategy</button>
       </div>
+
+      <div className="nb-tabs" role="tablist" aria-label="Market">
+        <button type="button" role="tab" aria-selected={market === "equity"} className={market === "equity" ? "on" : ""} onClick={() => go("equity")}>
+          <b>Equity <em className="sg-tab-n">{tabCount("equity")}</em></b><span>NSE stocks · coming later</span>
+        </button>
+        <button type="button" role="tab" aria-selected={market === "derivatives"} className={market === "derivatives" ? "on" : ""} onClick={() => go("derivatives")}>
+          <b>Derivatives <em className="sg-tab-n">{tabCount("derivatives", "index") + tabCount("derivatives", "options") + tabCount("derivatives", "futures")}</em></b>
+          <span>Index, options and futures · paper and backtest</span>
+        </button>
+      </div>
+      {market === "derivatives" && (
+        <div className="nb-kinds three" role="tablist" aria-label="Derivatives type">
+          {DERIV_TABS.map(([t, title, text]) => (
+            <button type="button" role="tab" key={t} aria-selected={dtype === t} className={dtype === t ? "on" : ""} onClick={() => go("derivatives", t)}>
+              <b>{title} <em className="sg-tab-n">{tabCount("derivatives", t)}</em></b><span>{text}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="sg-kpis">
         <div className="sg-kpi">
@@ -532,10 +595,17 @@ export function Strategies() {
         </div>
       </div>
 
+      {empty ? (
+        <div className="sg-empty sg-empty-tab">
+          <b>{empty[0]}</b>
+          <p className="muted small">{empty[1]}</p>
+          <Link to={NEW_URL[place]}>Open the {place === "equity" ? "equity" : "futures"} builder preview →</Link>
+        </div>
+      ) : <>
       <div className="sg-toolbar">
         <div className="sg-fams" role="group" aria-label="Family">
           <button className={family === "all" ? "on" : ""} onClick={() => setFamily("all")}>All <em>{total}</em></button>
-          {FAMILY_ORDER.map((f) => (
+          {fams.length > 1 && fams.map((f) => (
             <button key={f} className={family === f ? "on" : ""} style={{ "--fam": FAMILY_INFO[f].color } as CSSProperties} onClick={() => setFamily(f)}>
               <i />{FAM_LABEL[f]} <em>{famCount(f)}</em>
             </button>
@@ -566,6 +636,7 @@ export function Strategies() {
           {FAMILY_ORDER.map((f) => {
             const items = list.filter((s) => famOf(s) === f);
             const showNew = f === "custom" && (family === "all" || family === "custom") && !onlyOn && !q && side === "all";
+            if (!fams.includes(f)) return null;
             if (!items.length && !showNew) return null;
             const info = FAMILY_INFO[f];
             return (
@@ -573,7 +644,7 @@ export function Strategies() {
                 <header className="sg-group-head">
                   <span className="sg-fam-icon" aria-hidden>{info.icon}</span>
                   <div>
-                    <h2>{FAM_LABEL[f]} <span className="sg-count">{items.length}</span></h2>
+                    <h2>{f === "custom" && place === "options" ? "My option strategies" : FAM_LABEL[f]} <span className="sg-count">{items.length}</span></h2>
                     <p>{info.blurb}</p>
                   </div>
                 </header>
@@ -622,10 +693,10 @@ export function Strategies() {
                     );
                   })}
                   {showNew && (
-                    <button type="button" className="sg-card sb-newcard" onClick={() => nav("/strategies/new")}>
+                    <button type="button" className="sg-card sb-newcard" onClick={() => nav(NEW_URL[place])}>
                       <span className="sb-plus">＋</span>
-                      <b>Build a strategy</b>
-                      <span className="muted small">Combine price, levels, indicators and candle patterns. Test it on a day, then backtest and paper trade it.</span>
+                      <b>{place === "options" ? "Build an option strategy" : "Build a strategy"}</b>
+                      <span className="muted small">{NEW_TEXT[place]}</span>
                     </button>
                   )}
                 </div>
@@ -648,6 +719,7 @@ export function Strategies() {
           </div>
         </div>
       </div>
+      </>}
       <p className="muted small sg-foot">
         Schematics are illustrations of each rule, not market data. Full rules: docs/STRATEGY_RULEBOOK.md §4.
       </p>
