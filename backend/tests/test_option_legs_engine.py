@@ -77,6 +77,11 @@ def test_premium_criteria_never_guess_beyond_the_stored_contracts():
     p = R.pick_strike(StrikeCriteria(mode="PREMIUM_RANGE", premium_low=50, premium_high=75), "CE", STRIKES,
                       D(26500), short)
     assert p.reason == R.SELECTION_DATA_INCOMPLETE
+    # stored contracts end at 70: eligible, but a strike further out could be nearer 62.5 (the BTST 9:20 rule)
+    ends_at_70 = [q for q in chain("CE") if q.premium >= 70]
+    p = R.pick_strike(StrikeCriteria(mode="PREMIUM_RANGE", premium_low=50, premium_high=75), "CE", STRIKES,
+                      D(26500), ends_at_70)
+    assert p.reason == R.SELECTION_DATA_INCOMPLETE
     assert R.pick_strike(StrikeCriteria(), "CE", STRIKES, None, []).reason == R.NO_SPOT
 
 

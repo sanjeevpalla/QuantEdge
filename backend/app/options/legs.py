@@ -140,11 +140,9 @@ def pick_strike(crit: StrikeCriteria, option_type: str, strikes: list[Decimal], 
 
     if crit.mode == "PREMIUM_RANGE":
         mid = (crit.premium_low + crit.premium_high) / 2
+        # a contract beyond either end of the stored ones could be nearer the middle
         if otm_end.premium > mid or itm_end.premium < mid:
-            if not any(crit.premium_low <= q.premium <= crit.premium_high for q in qs):
-                return Pick(None, SELECTION_DATA_INCOMPLETE, candidates=len(qs))
-            if otm_end.premium > crit.premium_high or itm_end.premium < crit.premium_low:
-                return Pick(None, SELECTION_DATA_INCOMPLETE, candidates=len(qs))
+            return Pick(None, SELECTION_DATA_INCOMPLETE, candidates=len(qs))
         ok = [q for q in qs if crit.premium_low <= q.premium <= crit.premium_high]
         if not ok:
             return Pick(None, NO_ELIGIBLE_CONTRACT, candidates=len(qs))
