@@ -841,6 +841,26 @@ def test_option_legs_backtest_runs_and_reports(client, monkeypatch):
     assert client.delete(f"/api/v1/custom-strategies/{sid}", headers=h).status_code == 200
 
 
+def test_backtest_switch_is_separate_from_paper_trading(client):
+    """v1.14: a strategy is on for backtest unless switched off; a run refuses one that is off, and a run with
+    none picked takes every strategy that is on. The paper switch is untouched."""
+    h = {"X-CSRF-Token": _login(client)}
+    r = client.put("/api/v1/settings/strategies", json={"values": {"backtest_disabled": ["S02"]}, "confirm": True},
+                   headers=h)
+    assert r.status_code == 200, r.text
+    cat = {s["strategy_id"]: s for s in client.get("/api/v1/strategies").json()["strategies"]}
+    assert cat["S02"]["backtest_enabled"] is False and cat["S01"]["backtest_enabled"] is True
+    assert cat["S02"]["enabled"] is False  # paper trading is its own switch
+    off = client.post("/api/v1/backtests", json={"start_date": "2026-12-14", "end_date": "2026-12-18",
+                                                 "strategies": ["S01", "S02"]}, headers=h)
+    assert off.status_code == 422 and "switched off for backtest" in off.text
+    bad = client.put("/api/v1/settings/strategies", json={"values": {"backtest_disabled": ["X99"]}, "confirm": True},
+                     headers=h)
+    assert bad.status_code == 422
+    assert client.put("/api/v1/settings/strategies", json={"values": {"backtest_disabled": []}, "confirm": True},
+                      headers=h).status_code == 200
+
+
 def test_lockout_after_repeated_failures(client):
     for _ in range(5):
         client.post("/api/v1/auth/login", json={"username": "owner", "password": "wrong-password-x"})

@@ -1,6 +1,7 @@
 import { Fragment, useState } from "react";
-import { api } from "../lib/api";
-import type { AlertOut, LegsOverall, PaperPositionOut, PaperStatus, PremiumCycleOut } from "../lib/api";
+import { accountsOf, api, DEFAULT_ACCOUNT } from "../lib/api";
+import { Link } from "react-router-dom";
+import type { AlertOut, LegsOverall, PaperPositionOut, PaperStatus, PremiumCycleOut, SettingsOut, StrategyCatalogue } from "../lib/api";
 import { useApi } from "../lib/useApi";
 import { useConfirm, useToast } from "../components/Dialogs";
 import { Status } from "../components/Status";
@@ -93,6 +94,43 @@ function LegsCycles({ cycles }: { cycles: PremiumCycleOut[] }) {
   );
 }
 
+/** The strategies switched on for paper trading (Strategies page), each with its own paper account. */
+function PaperStrategies() {
+  const cat = useApi<StrategyCatalogue>("/strategies", 30_000);
+  const settings = useApi<SettingsOut>("/settings", 30_000);
+  const accounts = accountsOf(settings.data);
+  const on = (cat.data?.strategies ?? []).filter((s) => s.enabled);
+  if (cat.error) return <p className="error">{cat.error}</p>;
+  if (!cat.data) return null;
+  const kindText = (s: (typeof on)[number]) =>
+    s.custom?.kind === "option_legs" ? "Options · multi-leg" : s.custom?.kind === "premium_breakout" ? "Options · premium breakout" : s.custom ? "Index · built" : "Index · book";
+  return (
+    <>
+      <h2>Strategies paper trading <span className="muted small">{on.length}</span></h2>
+      {on.length === 0 ? (
+        <p className="muted small">No strategy is on for paper trading. Switch one on in <Link to="/strategies">Strategies</Link>.</p>
+      ) : (
+        <table className="compact">
+          <thead><tr><th>Strategy</th><th>Type</th><th>Capital</th><th>Trades / day</th><th>Gap buffer</th><th /></tr></thead>
+          <tbody>
+            {on.map((s) => {
+              const a = accounts[s.strategy_id] ?? DEFAULT_ACCOUNT;
+              return (
+                <tr key={s.strategy_id}>
+                  <td>{s.name}{s.custom && <span className="muted small"> · v{s.custom.version}</span>} <span className="muted small">{s.strategy_id}</span></td>
+                  <td className="small">{kindText(s)}</td>
+                  <td>{inr(String(a.capital_inr))}</td><td>{a.max_trades_per_day}</td><td>{a.gap_buffer_pct_of_stop}% of stop</td>
+                  <td><Link className="small" to={s.custom?.kind && s.custom.kind !== "signal" ? "/strategies?type=options" : "/strategies"}>Manage</Link></td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
 function Cycles({ day }: { day: string }) {
   const { data, error } = useApi<{ cycles: PremiumCycleOut[] }>(`/paper/cycles?date=${day}`, 5_000);
   const all = data?.cycles ?? [];
@@ -153,6 +191,7 @@ export function Paper() {
         <PaperEngineCard />
         <RiskStateCard />
       </div>
+      <PaperStrategies />
       <Cycles day={day} />
       <h2>Positions</h2>
       <div className="toolbar">

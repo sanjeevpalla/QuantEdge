@@ -206,13 +206,18 @@ def is_strategy_id(x: str) -> bool:
 
 
 class StrategiesSection(_Strict):
-    """Per-strategy feature flags (spec §19 Phase 3). A strategy emits production signals only when it is listed
-    here and its rulebook status is READY; everything else runs only in research replays."""
+    """Per-strategy feature flags (spec §19 Phase 3). A strategy paper trades (emits production signals) only when
+    it is listed in `enabled` and its rulebook status is READY. Backtest (v1.14, owner request 2026-12-24): every
+    strategy is on for backtest unless listed in `backtest_disabled`, so a new strategy can be backtested at once."""
 
-    enabled: list[str] = Field(default_factory=list)
+    enabled: list[str] = Field(default_factory=list)  # on for paper trading
+    backtest_disabled: list[str] = Field(default_factory=list)  # off for backtest
     accounts: dict[str, StrategyAccount] = Field(default_factory=dict)  # kept when a strategy is switched off
 
-    @field_validator("enabled")
+    def backtest_on(self, sid: str) -> bool:
+        return sid not in self.backtest_disabled
+
+    @field_validator("enabled", "backtest_disabled")
     @classmethod
     def _known(cls, v: list[str]) -> list[str]:
         unknown = sorted(x for x in set(v) if not is_strategy_id(x))

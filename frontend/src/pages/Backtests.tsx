@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { accountsOf, api, ApiError, DEFAULT_ACCOUNT } from "../lib/api";
 import type {
   BacktestDetail, BacktestGroupStats, BacktestMetrics, BacktestSummary, LegsReport, BacktestTradeOut, SettingsOut, StrategyAccount, StrategyCatalogue,
@@ -37,7 +38,8 @@ function NewRun({ onCreated }: { onCreated: (id: string) => void }) {
   const [accts, setAccts] = useState<Record<string, StrategyAccount>>({});
   const all = catalogue.data?.strategies ?? [];
   // None ticked = the strategies switched on for paper trading.
-  const runIds = picked.length ? picked : all.filter((s) => s.enabled && s.runnable !== false).map((s) => s.strategy_id);
+  const shown = all.filter((s) => s.backtest_enabled !== false && s.runnable !== false);  // on for backtest (Strategies page)
+  const runIds = picked.length ? picked : shown.map((s) => s.strategy_id);
   const acct = (sid: string) => accts[sid] ?? paper[sid] ?? DEFAULT_ACCOUNT;
   const nameOf = (sid: string) => { const s = all.find((x) => x.strategy_id === sid); return s?.custom ? `${s.name} v${s.custom.version}` : s?.name ?? sid; };
   const problem = runIds.map((sid) => { const p = accountProblem(acct(sid), sid); return p ? `${sid}: ${p}` : null; }).find(Boolean) ?? null;
@@ -84,8 +86,9 @@ function NewRun({ onCreated }: { onCreated: (id: string) => void }) {
         </label>
       </div>
       <p className="muted small">
-        Strategies (none ticked = those switched on for paper trading):{" "}
-        {catalogue.data?.strategies.filter((s) => s.runnable !== false).map((s) => (
+        Strategies on for backtest (switch them on or off in <Link to="/strategies">Strategies</Link>; none ticked = all of them):{" "}
+        {shown.length === 0 && <strong>none is on for backtest.</strong>}
+        {shown.map((s) => (
           <label key={s.strategy_id} className="check" title={s.name} style={{ marginRight: ".6rem" }}>
             <input type="checkbox" checked={picked.includes(s.strategy_id)} onChange={() => setPicked(toggle(picked, s.strategy_id))} /> {s.custom ? `${s.name} v${s.custom.version}` : s.strategy_id}
           </label>

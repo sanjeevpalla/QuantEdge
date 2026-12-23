@@ -39,6 +39,7 @@ def strategies(db: Session = Depends(get_db), _: str = Depends(current_owner)) -
              "direction": c.direction, "source_pages": c.source_pages, "cross_index": c.cross_index,
              "allowed_sessions": c.allowed_sessions, "enabled": c.strategy_id in enabled,
              "emits_signals": c.strategy_id in enabled and c.status == "READY",
+             "backtest_enabled": config.strategies.backtest_on(c.strategy_id),
              "required_levels": c.required_levels, "params": c.params,
              "approved_at": c.approval.approved_at.isoformat(),
              "signals": stats.get(c.strategy_id, _empty_stats()),
@@ -46,7 +47,8 @@ def strategies(db: Session = Depends(get_db), _: str = Depends(current_owner)) -
              "backtest_merged_trades": sum(v.get("trades") or 0 for k, v in (bt or {}).get("by_strategy", {}).items()
                                            if k != c.strategy_id and c.strategy_id in k.split("+"))}
             for c in load_strategy_configs().values()
-        ] + [_custom_entry(v, enabled, stats, bt) for v in live_versions(db)],
+        ] + [_custom_entry(v, enabled, stats, bt) | {"backtest_enabled": config.strategies.backtest_on(v.id)}
+             for v in live_versions(db)],
     }
 
 

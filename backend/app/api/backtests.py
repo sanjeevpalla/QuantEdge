@@ -12,6 +12,7 @@ from app.api.deps import current_owner, get_db
 from app.backtest.runner import BacktestRequest, data_span
 from app.core.clock import IST
 from app.db.models import AuditLog, BacktestRun, BacktestTrade
+from app.settings.schema import STRATEGY_IDS
 
 router = APIRouter(prefix="/api/v1/backtests", tags=["backtests"])
 
@@ -40,6 +41,19 @@ def _run_summary(r: BacktestRun) -> dict:
 
 @router.post("", status_code=status.HTTP_202_ACCEPTED)
 def create(body: dict, db: Session = Depends(get_db), owner: str = Depends(current_owner)) -> dict:
+    from app.settings.service import get_active
+    from app.strategies.registry import live_versions
+
+    _, config = get_active(db)
+    if not body.get("strategies"):  # none picked: every strategy that is on for backtest (spec §9.5, v1.14)
+        on = [s for s in [*STRATEGY_IDS, *(v.id for v in live_versions(db))] if config.strategies.backtest_on(s)]
+        if not on:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "no strategy is on for backtest")
+        body = body | {"strategies": on}
+    picked = body["strategies"] if isinstance(body.get("strategies"), list) else []
+    off = sorted(str(s) for s in picked if not config.strategies.backtest_on(str(s)))
+    if off:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"switched off for backtest: {off}")
     try:
         req = BacktestRequest.model_validate(body)
     except ValidationError as exc:

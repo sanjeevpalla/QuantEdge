@@ -211,9 +211,11 @@ function AccountRow({ account, saved, onEdit, busy }: { account: StrategyAccount
   );
 }
 
-function DetailShell({ s, fam, meta, tab, setTab, onToggle, busy, actions, account, children }: {
-  s: StrategyInfo; fam: Fam; meta: string; tab: Tab; setTab: (t: Tab) => void; onToggle: () => void; busy: boolean;
-  actions?: ReactNode; account?: ReactNode; children: ReactNode;
+const backtestOn = (s: StrategyInfo) => s.backtest_enabled !== false;
+
+function DetailShell({ s, fam, meta, tab, setTab, onToggle, onBacktest, busy, actions, account, children }: {
+  s: StrategyInfo; fam: Fam; meta: string; tab: Tab; setTab: (t: Tab) => void; onToggle: () => void; onBacktest: () => void;
+  busy: boolean; actions?: ReactNode; account?: ReactNode; children: ReactNode;
 }) {
   const info = FAMILY_INFO[fam];
   return (
@@ -227,10 +229,18 @@ function DetailShell({ s, fam, meta, tab, setTab, onToggle, busy, actions, accou
             {s.custom && <div className="sg-version">Version {s.custom.version}</div>}
           </div>
         </div>
-        <div className="sg-chips"><SideBadge d={s.direction} />{s.enabled ? <span className="sg-state on">● Active</span> : <span className="sg-state">○ Off</span>}</div>
+        <div className="sg-chips"><SideBadge d={s.direction} />{s.enabled ? <span className="sg-state on">● Paper trading</span> : <span className="sg-state">○ Not paper trading</span>}</div>
         <div className="sg-onrow">
-          <Toggle on={s.enabled} busy={busy} label={`Enable ${s.name}`} onChange={onToggle} locked={lockedText(s)} />
-          <span>{s.runnable === false ? "Cannot be paper traded" : legsOf(s) || premiumOf(s) ? (s.enabled ? "Enabled: paper trades its own legs" : "Disabled: backtest only") : s.emits_signals ? "Enabled: emits paper signals" : "Disabled: replay and research only"}</span>
+          <div className="sg-onpair">
+            <span className="sg-sw">
+              <Toggle on={backtestOn(s)} busy={busy} label={`Backtest ${s.name}`} onChange={onBacktest} />
+              <b>Backtest</b><span className="muted">{backtestOn(s) ? "listed on the Backtest page" : "off"}</span>
+            </span>
+            <span className="sg-sw">
+              <Toggle on={s.enabled} busy={busy} label={`Paper trade ${s.name}`} onChange={onToggle} locked={lockedText(s)} />
+              <b>Paper trading</b><span className="muted">{s.runnable === false ? "cannot be paper traded" : s.enabled ? "trading in its own paper account" : "off"}</span>
+            </span>
+          </div>
           {actions}
         </div>
         {account}
@@ -261,8 +271,8 @@ const premiumOf = (s: StrategyInfo): PremiumDefinition | null =>
 const holdingText = (p: PremiumDefinition) =>
   p.policy.holding === "OVERNIGHT" ? `overnight, out ${p.policy.exit_next_day_at.slice(0, 5)} next day` : `intraday${p.policy.square_off ? `, out ${p.policy.square_off.slice(0, 5)}` : ""}`;
 
-function CustomDetail({ s, cat, onToggle, busy, onDelete, tab, setTab, account }: {
-  s: StrategyInfo; cat: StrategyCatalogue; onToggle: () => void; busy: boolean; onDelete: () => void; tab: Tab; setTab: (t: Tab) => void;
+function CustomDetail({ s, cat, onToggle, onBacktest, busy, onDelete, tab, setTab, account }: {
+  s: StrategyInfo; cat: StrategyCatalogue; onToggle: () => void; onBacktest: () => void; busy: boolean; onDelete: () => void; tab: Tab; setTab: (t: Tab) => void;
   account: ReactNode;
 }) {
   const c = s.custom!;
@@ -271,7 +281,7 @@ function CustomDetail({ s, cat, onToggle, busy, onDelete, tab, setTab, account }
   const ld = legsOf(s);
   return (
     <DetailShell s={s} fam="custom" meta={`${s.strategy_id} · saved ${s.approved_at}`} tab={tab} setTab={setTab}
-                 onToggle={onToggle} busy={busy} account={account}
+                 onToggle={onToggle} onBacktest={onBacktest} busy={busy} account={account}
                  actions={<span className="sg-actions">
                    <Link className="sg-act" to={`/strategies/${s.strategy_id}/edit`}>
                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-4-4L4 16v4z" /><path d="M13.5 6.5l4 4" /></svg>Edit
@@ -352,13 +362,13 @@ function CustomDetail({ s, cat, onToggle, busy, onDelete, tab, setTab, account }
   );
 }
 
-function Detail({ s, g, cat, onToggle, busy, tab, setTab, account }: {
-  s: StrategyInfo; g: Guide; cat: StrategyCatalogue; onToggle: () => void; busy: boolean; tab: Tab; setTab: (t: Tab) => void;
+function Detail({ s, g, cat, onToggle, onBacktest, busy, tab, setTab, account }: {
+  s: StrategyInfo; g: Guide; cat: StrategyCatalogue; onToggle: () => void; onBacktest: () => void; busy: boolean; tab: Tab; setTab: (t: Tab) => void;
   account: ReactNode;
 }) {
   return (
     <DetailShell s={s} fam={g.family} meta={`rule v${s.version} · book p. ${s.source_pages}`} tab={tab} setTab={setTab}
-                 onToggle={onToggle} busy={busy} account={account}>
+                 onToggle={onToggle} onBacktest={onBacktest} busy={busy} account={account}>
       {tab === "overview" && (
         <>
           <div className="sg-sketch-wrap"><PatternSketch s={g.sketch} title={s.name} /></div>
@@ -495,7 +505,7 @@ export function Strategies() {
     const next = cat.data.strategies.filter((x) => x.enabled && x.strategy_id !== s.strategy_id).map((x) => x.strategy_id);
     const ok = await confirm({
       title: `Disable ${label(s)}?`,
-      message: "It stops emitting signals. It still runs in replays and backtests as research. Its paper account and history are kept.",
+      message: "It stops paper trading. Its backtest switch is separate and stays as it is. Its paper account and history are kept.",
       confirmLabel: "Disable", tone: "warning",
     });
     if (!ok) return;
@@ -505,6 +515,20 @@ export function Strategies() {
       setError(null);
       cat.reload();
       toast("success", `${s.name} disabled`);
+    } catch (e) { setError(errorText(e)); toast("error", "Could not change the strategy", errorText(e)); } finally { setBusy(false); }
+  }
+
+  async function toggleBacktest(s: StrategyInfo) {
+    if (!cat.data) return;
+    const off = new Set(cat.data.strategies.filter((x) => !backtestOn(x)).map((x) => x.strategy_id));
+    if (backtestOn(s)) off.add(s.strategy_id); else off.delete(s.strategy_id);
+    setBusy(true);
+    try {
+      await api("/settings/strategies", { method: "PUT", body: { values: { backtest_disabled: [...off].sort() }, confirm: true } });
+      setError(null);
+      cat.reload();
+      toast("success", backtestOn(s) ? `${s.name} off for backtest` : `${s.name} on for backtest`,
+            backtestOn(s) ? "It no longer shows on the Backtest page." : "It now shows on the Backtest page.");
     } catch (e) { setError(errorText(e)); toast("error", "Could not change the strategy", errorText(e)); } finally { setBusy(false); }
   }
 
@@ -545,7 +569,7 @@ export function Strategies() {
         <div>
           <h1>Strategies</h1>
           <p className="lead">
-            {place === "index" ? <>The 15 approved pattern strategies from the strategy rulebook{d && ` v${d.rulebook_version}`}, plus the index strategies you build. Disabled strategies still run in replays and backtests as research.</>
+            {place === "index" ? <>The 15 approved pattern strategies from the strategy rulebook{d && ` v${d.rulebook_version}`}, plus the index strategies you build. Each strategy has two switches: Backtest (listed on the Backtest page) and Paper (paper trades in its own account).</>
               : place === "options" ? "Option strategies you build: contracts picked by strike or premium, bought or sold in one or more legs. Each trades in its own paper account."
                 : place === "futures" ? "Index futures strategies." : "Strategies that trade NSE stocks."}
           </p>
@@ -673,7 +697,10 @@ export function Strategies() {
                               </span>
                             </div>
                           </div>
-                          <Toggle on={s.enabled} busy={busy} label={`Enable ${s.name}`} onChange={() => void toggle(s)} locked={lockedText(s)} />
+                          <div className="sg-switches">
+                            <span title="On: listed on the Backtest page"><em>Backtest</em><Toggle on={backtestOn(s)} busy={busy} label={`Backtest ${s.name}`} onChange={() => void toggleBacktest(s)} /></span>
+                            <span title="On: paper trades in its own account"><em>Paper</em><Toggle on={s.enabled} busy={busy} label={`Paper trade ${s.name}`} onChange={() => void toggle(s)} locked={lockedText(s)} /></span>
+                          </div>
                         </div>
                         {cu ? (
                           <div className="sb-rules">
@@ -709,11 +736,11 @@ export function Strategies() {
             <div className="sg-side-label"><span>Selected strategy</span>{selected && <em>{list.indexOf(selected) + 1} of {list.length}</em>}</div>
             {selected && d && selected.custom && (
               <CustomDetail s={selected} cat={d} busy={busy} tab={tab} setTab={setTab} account={accountRow(selected)}
-                            onToggle={() => void toggle(selected)} onDelete={() => void remove(selected)} />
+                            onToggle={() => void toggle(selected)} onBacktest={() => void toggleBacktest(selected)} onDelete={() => void remove(selected)} />
             )}
             {selected && d && !selected.custom && GUIDE[selected.strategy_id] && (
               <Detail s={selected} g={GUIDE[selected.strategy_id]} cat={d} busy={busy} tab={tab} setTab={setTab} account={accountRow(selected)}
-                      onToggle={() => void toggle(selected)} />
+                      onToggle={() => void toggle(selected)} onBacktest={() => void toggleBacktest(selected)} />
             )}
             {!selected && d && <div className="sg-empty">Select a strategy to see its details.</div>}
           </div>

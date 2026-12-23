@@ -62,7 +62,8 @@ export interface StrategyInfo {
   source_pages: string;
   cross_index: string;
   allowed_sessions: string[];
-  enabled: boolean;
+  enabled: boolean;  // on for paper trading
+  backtest_enabled?: boolean;  // on for backtest (shown on the Backtest page)
   emits_signals: boolean;
   required_levels: string[];
   params: Record<string, unknown>;
