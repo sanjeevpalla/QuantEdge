@@ -26,7 +26,8 @@ SEGMENT_URLS = {
     "NSE_FO": "https://public.fyers.in/sym_details/NSE_FO.csv",
     "NSE_CM": "https://public.fyers.in/sym_details/NSE_CM.csv",
 }
-# FINNIFTY and MIDCPNIFTY are stored for research data (2026-12-22); strategies and paper trading use NIFTY/BANKNIFTY.
+# FINNIFTY and MIDCPNIFTY are stored for research data (2026-12-22); index-signal strategies use NIFTY/BANKNIFTY,
+# premium-breakout strategies may use all four (2026-12-23).
 DATA_UNDERLYINGS = ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY")  # index history is stored for all of these
 UNDERLYINGS = set(DATA_UNDERLYINGS)
 INDEX_SYMBOLS = {"NSE:NIFTY50-INDEX": "NIFTY", "NSE:NIFTYBANK-INDEX": "BANKNIFTY", "NSE:FINNIFTY-INDEX": "FINNIFTY",

@@ -99,6 +99,21 @@ def positions(status_: Literal["OPEN", "CLOSED"] | None = Query(None, alias="sta
     return {"positions": [position_dict(p) for p in db.scalars(q)]}
 
 
+@router.get("/paper/cycles")
+def cycles(day: date | None = Query(None, alias="date"), db: Session = Depends(get_db),
+           _: str = Depends(current_owner)) -> dict:
+    """Premium-breakout cycles (spec §13.2): the day's selections, triggers and states, plus any still active."""
+    from sqlalchemy import or_
+
+    from app.db.models import PremiumCycle
+    from app.paper.premium import cycle_dict
+
+    d = day or now_utc().astimezone(IST).date()
+    rows = db.scalars(select(PremiumCycle).where(or_(PremiumCycle.trading_date == d, PremiumCycle.status == "ACTIVE"))
+                      .order_by(PremiumCycle.trading_date.desc(), PremiumCycle.strategy_id)).all()
+    return {"date": d.isoformat(), "cycles": [cycle_dict(c) for c in rows]}
+
+
 @router.get("/paper/positions/{position_id}")
 def position(position_id: uuid.UUID, db: Session = Depends(get_db), _: str = Depends(current_owner)) -> dict:
     pos = db.get(PaperPosition, position_id)

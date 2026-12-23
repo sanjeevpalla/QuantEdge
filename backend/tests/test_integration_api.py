@@ -532,9 +532,109 @@ def test_backtest_api_spot_study(client, monkeypatch):
     assert client.get("/api/v1/backtests/00000000-0000-0000-0000-000000000000").status_code == 404
 
 
+def test_premium_breakout_paper_cycle(client):
+    """Spec §13.2: 09:20 selection from the live chain (expiry-day contract skipped), entry when the last price
+    reaches 1.5x, overnight hold past square-off and restart recovery, a late selection recorded as missed, the
+    09:25 time exit on the next session, and the cycles API."""
+    from datetime import UTC, date, datetime, timedelta
+    from decimal import Decimal
+
+    from sqlalchemy import select
+
+    from app.db.models import (
+        CustomStrategy,
+        DailyRiskState,
+        Instrument,
+        InstrumentVersion,
+        PaperPosition,
+        PremiumCycle,
+    )
+    from app.db.session import session_scope
+    from app.paper.premium import run
+    from app.paper.service import monitor
+    from app.settings.service import get_active, update_section
+
+    day, nxt, expiry = date(2026, 12, 22), date(2026, 12, 23), date(2026, 12, 29)
+    at = lambda d, h, m, s=0: datetime(d.year, d.month, d.day, h, m, s, tzinfo=UTC) - timedelta(hours=5, minutes=30)  # noqa: E731
+    ltp = {(26000, "CE"): 95, (26100, "CE"): 62, (26200, "CE"): 40, (25800, "PE"): 80, (25700, "PE"): 52,
+           (25600, "PE"): 30}
+    sym = lambda k, ot: f"NSE:NIFTY26D29{k}{ot}"  # noqa: E731
+    rows = [{"strike_price": k, "option_type": ot, "symbol": sym(k, ot), "bid": p - 0.5, "ask": p + 0.5, "ltp": p,
+             "oi": 1_000_000, "volume": 2_000_000} for (k, ot), p in ltp.items()]
+    chain = {"s": "ok", "data": {"optionsChain": [{"strike_price": -1, "option_type": "", "ltp": 25950}, *rows]}}
+    asked: list[date] = []
+
+    def fetch_chain(und, exp, n):
+        asked.append(exp)
+        return chain
+
+    def quotes(ce_ltp, ce_bid, pe_ltp=60):
+        def f(symbols):
+            book = {sym(26100, "CE"): (ce_ltp, ce_bid, ce_bid + 0.5), sym(25700, "PE"): (pe_ltp, pe_ltp - 0.5,
+                                                                                         pe_ltp + 0.5)}
+            return {"s": "ok", "d": [{"n": s, "s": "ok", "v": {"lp": book[s][0], "bid": book[s][1],
+                                                               "ask": book[s][2]}} for s in symbols if s in book]}
+        return f
+
+    with session_scope() as db:
+        for (k, ot) in ltp:
+            inst = Instrument(contract_key=f"NSE:NIFTY:OPT:{expiry}:{k}:{ot}", exchange="NSE", underlying="NIFTY",
+                              instrument_type="OPT", expiry=expiry, strike=Decimal(k), option_type=ot)
+            db.add(inst)
+            db.flush()
+            db.add(InstrumentVersion(instrument_id=inst.id, provider="FYERS", provider_symbol=sym(k, ot), lot_size=65,
+                                     tick_size=Decimal("0.05"), valid_from=day))
+        db.add(CustomStrategy(id="C900", name="BTST test", description="", direction="BOTH", version=1,
+                              definition={"kind": "premium_breakout"}, archived=False, created_by="test"))
+        db.flush()
+        update_section(db, "strategies", {"enabled": ["C900"]}, "test")
+        _, config = get_active(db)
+
+        assert run(db, fetch_chain, None, at(day, 9, 19), config, live=True, active=True)["selected"] == []
+        run(db, fetch_chain, None, at(day, 9, 20, 3), config, live=True, active=True)
+        run(db, fetch_chain, None, at(day, 9, 20, 8), config, live=True, active=True)  # no second selection
+        cyc = db.scalar(select(PremiumCycle).where(PremiumCycle.strategy_id == "C900"))
+        assert asked == [expiry]  # 2026-12-22 contracts expire that day: skipped
+        assert cyc.status == "ACTIVE" and cyc.expiry == expiry
+        assert Decimal(cyc.sides["CE"]["strike"]) == 26100 and Decimal(cyc.sides["CE"]["trigger"]) == 93
+        assert Decimal(cyc.sides["PE"]["strike"]) == 25700 and Decimal(cyc.sides["PE"]["trigger"]) == 78
+
+        # 10:00: the call's last price reaches 93 -> bought at the ask plus one tick; the put has not moved
+        run(db, fetch_chain, quotes(93.5, 93.0), at(day, 10, 0), config, live=True, active=True)
+        pos = db.scalar(select(PaperPosition).where(PaperPosition.cycle_id == cyc.id))
+        assert pos.status == "OPEN" and pos.structure == "LONG_CE" and pos.lots == 1 and pos.quantity == 65
+        assert pos.legs[0]["entry"] == "93.55" and Decimal(pos.stop_premium) == Decimal("46.75")
+        assert db.get(DailyRiskState, day).opened_trades == 0  # its own allowance
+        assert cyc.sides["CE"]["state"] == "OPEN"
+
+        # held past square-off, through the night, and not force-closed by restart recovery the next morning
+        for now in (at(day, 15, 25), at(nxt, 9, 16), at(nxt, 9, 24, 50)):
+            out = monitor(db, quotes(100, 99.5), now, feed_ok=True, market_open=True)
+            assert out["closed"] == [] and pos.status == "OPEN"
+        assert monitor(db, quotes(100, 99.5), at(day, 22, 0), feed_ok=False, market_open=False)["closed"] == []
+
+        # the next session's selection came too late: recorded as missed, never taken at a later price
+        out = run(db, fetch_chain, quotes(100, 99.5), at(nxt, 9, 23), config, live=True, active=True)
+        late = db.scalar(select(PremiumCycle).where(PremiumCycle.trading_date == nxt))
+        assert late.status == "NO_TRADE" and late.reasons == ["SELECTION_MISSED"]
+        assert cyc.sides["PE"]["state"] == "DONE" and cyc.sides["PE"]["reason"] == "ENTRY_NOT_TRIGGERED"
+
+        out = monitor(db, quotes(105, 104.5), at(nxt, 9, 25, 2), feed_ok=True, market_open=True)
+        assert out["closed"] == [{"id": str(pos.id), "reason": "TIME_EXIT"}]
+        assert pos.legs[0]["exit"] == "104.45" and pos.net_pnl == pos.gross_pnl - pos.charges
+        run(db, fetch_chain, None, at(nxt, 9, 26), config, live=True, active=True)
+        assert cyc.status == "DONE" and cyc.sides["CE"]["reason"] == "TIME_EXIT"
+        update_section(db, "strategies", {"enabled": []}, "test")
+
+    _login(client)
+    r = client.get("/api/v1/paper/cycles", params={"date": "2026-12-22"})
+    assert r.status_code == 200 and r.json()["cycles"][0]["sides"]["CE"]["state"] == "DONE"
+    r = client.get("/api/v1/paper/positions")
+    assert any(p["cycle_id"] and p["signal_id"] is None for p in r.json()["positions"])
+
+
 def test_lockout_after_repeated_failures(client):
     for _ in range(5):
         client.post("/api/v1/auth/login", json={"username": "owner", "password": "wrong-password-x"})
     r = client.post("/api/v1/auth/login", json={"username": "owner", "password": PASSWORD})
     assert r.status_code == 423
-

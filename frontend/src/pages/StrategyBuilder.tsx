@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   api, ApiError, type BuilderCatalog, type Condition, type CustomStrategyOut, type Operand, type OptionMode,
   type OptionPlan, type PreviewOut, type SettingsOut, type StrategyDefinition,
 } from "../lib/api";
 import { useApi } from "../lib/useApi";
+import { PremiumBuilder } from "./PremiumBuilder";
 
 const istToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 const CLOSE: Operand = { type: "candle", field: "close", ago: 0 };
@@ -289,7 +290,25 @@ function Preview({ def }: { def: StrategyDefinition }) {
   );
 }
 
+/** Routes to the editor of the strategy's kind: index conditions, or option premium breakout. */
 export function StrategyBuilder() {
+  const { id } = useParams();
+  const [params] = useSearchParams();
+  const [savedKind, setSavedKind] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    if (!id) return;
+    setSavedKind(null);
+    api<CustomStrategyOut>(`/custom-strategies/${id}`).then((s) => setSavedKind(s.definition.kind ?? "signal"))
+      .catch((e) => setErr(errorText(e)));
+  }, [id]);
+  const kind = id ? savedKind : params.get("kind") === "premium" ? "premium_breakout" : "signal";
+  if (err) return <p className="error">{err}</p>;
+  if (!kind) return <p className="muted">Loading…</p>;
+  return kind === "premium_breakout" ? <PremiumBuilder key={id ?? "new-premium"} /> : <SignalBuilder key={id ?? "new"} />;
+}
+
+function SignalBuilder() {
   const { id } = useParams();
   const editing = Boolean(id);
   const nav = useNavigate();
@@ -307,7 +326,7 @@ export function StrategyBuilder() {
     if (!id) return;
     api<CustomStrategyOut>(`/custom-strategies/${id}`).then((s) => {
       setName(s.name); setDescription(s.description);
-      const d = s.definition;
+      const d = s.definition as StrategyDefinition;
       setDef({ ...BLANK, ...d, options: d.options ?? null, window: { start: d.window.start.slice(0, 5), end: d.window.end.slice(0, 5) } });
       setLoaded(true);
     }).catch((e) => setError(errorText(e)));
@@ -355,6 +374,10 @@ export function StrategyBuilder() {
               <section className="card">
                 <h2>Start from a template <span className="muted small">optional</span></h2>
                 <div className="sb-templates">
+                  <button type="button" className="sb-template" title="Different kind: picks option contracts by premium at a set time and buys a premium breakout"
+                          onClick={() => nav("/strategies/new?kind=premium")}>
+                    <b>Option premium breakout (BTST)</b><span>09:20 pick by premium, buy at 1.5×, stop 0.5×, hold overnight. Its own settings form.</span>
+                  </button>
                   {TEMPLATES.map((t) => (
                     <button type="button" key={t.name} className="sb-template" title={t.description}
                             onClick={() => { setDef(t.def); if (!name) setName(t.name); if (!description) setDescription(t.description); }}>

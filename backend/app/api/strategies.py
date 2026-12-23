@@ -64,7 +64,7 @@ def _custom_entry(r, enabled: set[str], stats: dict, bt: dict | None) -> dict:
             "backtest_merged_trades": sum(v.get("trades") or 0 for k, v in (bt or {}).get("by_strategy", {}).items()
                                           if k != r.id and r.id in k.split("+")),
             "custom": {"description": r.description, "summary": o["summary"], "stop": o["stop"],
-                       "option_trade": o["option_trade"],
+                       "option_trade": o["option_trade"], "kind": o["kind"], "policy": o["policy"],
                        "window": d.get("window"), "max_signals_per_day": d.get("max_signals_per_day"),
                        "definition": d}}
 

@@ -18,7 +18,19 @@ from app.db.models import AuditLog
 from app.db.models import CustomStrategy as Row
 from app.settings.service import get_active, update_section
 from app.strategies.config import load_shared
-from app.strategies.custom import Definition, Meta, build, catalog, describe, option_text, stop_text
+from app.strategies.custom import (
+    Definition,
+    Meta,
+    PremiumBreakout,
+    build,
+    catalog,
+    describe,
+    option_text,
+    parse_definition,
+    policy_text,
+    premium_summary,
+    stop_text,
+)
 
 router = APIRouter(prefix="/api/v1/custom-strategies", tags=["strategy-builder"])
 
@@ -37,21 +49,24 @@ class PreviewIn(BaseModel):
     date: date
 
 
-def _validated(body: StrategyIn) -> tuple[Meta, Definition]:
+def _validated(body: StrategyIn) -> tuple[Meta, Definition | PremiumBreakout]:
     try:
-        return Meta(name=body.name.strip(), description=body.description.strip()), Definition.model_validate(
-            body.definition)
+        return Meta(name=body.name.strip(), description=body.description.strip()), parse_definition(body.definition)
     except ValidationError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             exc.errors(include_url=False, include_context=False)) from exc
 
 
 def out(r: Row) -> dict:
-    d = Definition.model_validate(r.definition)
+    d = parse_definition(r.definition)
+    if isinstance(d, PremiumBreakout):
+        text = {"kind": d.kind, "summary": premium_summary(d), "stop": f"{d.stop_multiplier.normalize():f}× entry fill",
+                "option_trade": f"buy {'/'.join(d.sides)} on a premium breakout", "policy": policy_text(d.policy)}
+    else:
+        text = {"kind": d.kind, "summary": describe(d), "stop": stop_text(d.stop, d.direction),
+                "option_trade": option_text(d.options, d.direction), "policy": None}
     return {"id": r.id, "name": r.name, "description": r.description, "direction": r.direction,
-            "version": r.version, "definition": r.definition, "archived": r.archived,
-            "summary": describe(d), "stop": stop_text(d.stop, d.direction),
-            "option_trade": option_text(d.options, d.direction),
+            "version": r.version, "definition": r.definition, "archived": r.archived, **text,
             "created_at": r.created_at.isoformat() if r.created_at else None,
             "updated_at": r.updated_at.isoformat() if r.updated_at else None}
 
@@ -145,6 +160,9 @@ def preview(body: PreviewIn, db: Session = Depends(get_db), owner: str = Depends
     except ValidationError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             exc.errors(include_url=False, include_context=False)) from exc
+    if isinstance(strat.d, PremiumBreakout):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "premium-breakout strategies are tested with a backtest, not a one-day index preview")
     candles, sctx, notes = build_context(db, body.underlying, body.date)
     if sctx is None or not candles:
         return {"candles": len(candles), "signals": [], "notes": notes + ([] if candles else ["NO_CANDLES"])}

@@ -72,7 +72,8 @@ export interface StrategyInfo {
   backtest_merged_trades: number;
   custom?: {
     description: string; summary: string[]; stop: string; option_trade: string; window: { start: string; end: string } | null;
-    max_signals_per_day: number | null; definition: StrategyDefinition;
+    max_signals_per_day: number | null; definition: StrategyDefinition | PremiumDefinition;
+    kind?: "signal" | "premium_breakout"; policy?: string | null;
   };
 }
 
@@ -89,6 +90,7 @@ export type Condition =
   | { kind: "pattern"; pattern: string; ago: number };
 
 export interface StrategyDefinition {
+  kind?: "signal";
   direction: "LONG" | "SHORT";
   conditions: Condition[];
   window: { start: string; end: string };
@@ -107,9 +109,49 @@ export interface OptionPlan {
   min_days_to_expiry: number;
 }
 
+export interface TradePolicy {
+  holding: "INTRADAY" | "OVERNIGHT";
+  square_off: string | null;
+  exit_next_day_at: string;
+  max_trades_per_day: number | null;
+  sizing: "FIXED_LOTS" | "RISK_BUDGET";
+  lots: number;
+  risk_budget_inr: number | null;
+}
+
+/** Option premium breakout (BTST): settings of its own, no index conditions. */
+export interface PremiumDefinition {
+  kind: "premium_breakout";
+  underlying: "NIFTY" | "BANKNIFTY" | "FINNIFTY" | "MIDCPNIFTY";
+  sides: ("CE" | "PE")[];
+  selection_time: string;
+  premium_min: string; premium_max: string; premium_target: string;
+  skip_expiry_day: boolean;
+  min_days_to_expiry: number;
+  entry_multiplier: string;
+  entry_validity: "SESSION" | "UNTIL_EXIT";
+  entry_until: string;
+  stop_multiplier: string;
+  max_stops_per_day: number;
+  stop_scope: "STRATEGY" | "PER_SIDE";
+  policy: TradePolicy;
+}
+
 export interface CustomStrategyOut {
   id: string; name: string; description: string; direction: string; version: number;
-  definition: StrategyDefinition; summary: string[]; stop: string; option_trade: string;
+  definition: StrategyDefinition | PremiumDefinition; summary: string[]; stop: string; option_trade: string;
+  kind?: "signal" | "premium_breakout"; policy?: string | null;
+}
+
+export interface PremiumSide {
+  state: "WAITING" | "OPEN" | "DONE"; reason: string | null; candidates?: number; eligible?: number;
+  contract_key?: string; symbol?: string; strike?: string; premium?: string; trigger?: string; bid?: string | null;
+  ask?: string | null; position_id?: string | null; entered_at?: string; fill?: string; stop?: string; net_pnl?: string;
+}
+export interface PremiumCycleOut {
+  id: string; strategy_id: string; strategy_version: number; trading_date: string; underlying: string;
+  expiry: string | null; status: "ACTIVE" | "DONE" | "NO_TRADE"; sides: Record<string, PremiumSide>;
+  reasons: string[]; selected_at: string | null; updated_at: string | null;
 }
 
 export interface Choice { value: string; label: string }
@@ -263,7 +305,7 @@ export interface PaperPositionOut {
   opened_at: string; closed_at: string | null; exit_reason: string | null; unrealized_pnl: string | null;
   last_quotes: Record<string, { bid: string | null; ask: string | null; quote_ts: string }>;
   last_marked_at: string | null; gross_pnl: string | null; charges: string | null; net_pnl: string | null;
-  overrun: string | null; flags: string[]; signal_id: string;
+  overrun: string | null; flags: string[]; signal_id: string | null; cycle_id?: string | null;
   orders?: { id: string; intent: string; reason: string; symbol: string; side: string; quantity: number; created_at: string;
     fill: { price: string; bid: string | null; ask: string | null; quote_ts: string | null; slippage_ticks: number; flags: string[] } | null }[];
 }

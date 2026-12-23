@@ -11,6 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.orm import Session
 
+from app.backtest import btst
 from app.backtest import data as bd
 from app.backtest.contracts import window
 from app.backtest.metrics import compute, split_days
@@ -40,7 +41,7 @@ from app.risk.trailing import trail_levels
 from app.settings.schema import RETIRED_RISK_KEYS, SPEC_MAX_TRADES_PER_DAY, STRATEGY_IDS, is_strategy_id
 from app.settings.service import get_active
 from app.strategies.config import load_shared, load_strategy_configs
-from app.strategies.custom import plan_for
+from app.strategies.custom import PremiumStrategy, plan_for
 from app.strategies.engine import run_day
 from app.strategies.registry import build_strategies
 from app.strategies.service import build_context
@@ -261,7 +262,22 @@ def execute(db: Session, run: BacktestRun, client: FyersHistoryClient | None, lo
         capital = capital + end.realized_pnl - end.charges  # next day's start-of-day capital
         db.flush()
         log(f"{day}: {len(sigs)} signals, {sum(1 for r in day_results if r.outcome == 'TRADE')} trades")
+    premium = {sid: strategies[sid].d for sid in req.strategies if isinstance(strategies.get(sid), PremiumStrategy)}
+    if premium and not spot_only:
+        gaps: dict[str, dict] = {}
+        for sid, d in sorted(premium.items()):
+            results += btst.run_strategy(db, client, sid, d, req.start_date, req.end_date, today, p, max_trades,
+                                         Decimal(req.capital_inr or config.capital.initial_capital_inr), cov,
+                                         sources, log)
+            if d.underlying not in gaps:
+                days_u = btst.trading_days(db, d.underlying, req.start_date, req.end_date + timedelta(days=10))
+                gaps[d.underlying] = btst.index_gaps(db, d.underlying, days_u)
+        traded_days = sorted(set(traded_days) | {r.signal.entry_ts.astimezone(IST).date() for r in results})
     metrics = compute(results, traded_days, spot_only, split_days(traded_days))
+    if premium:
+        metrics["premium_breakout"] = (
+            {"skipped": "premium-breakout strategies need an options backtest"} if spot_only
+            else btst.report(results, gaps))
     metrics["strategy_rejections"] = dict(sorted(strategy_rejections.items(), key=lambda kv: -kv[1]))
     if not spot_only:
         metrics["end_capital"] = str(capital)
@@ -275,7 +291,8 @@ def execute(db: Session, run: BacktestRun, client: FyersHistoryClient | None, lo
         "reconciliation": "SINGLE_SOURCE (FYERS); CONFLICT days would be excluded",
     }
     run.versions = versions(settings_version, strategies)
-    run.assumptions = assumptions(req, p, spot_only)
+    run.assumptions = assumptions(req, p, spot_only) + (btst.assumptions(premium) if premium and not spot_only
+                                                         else [])
     for i, r in enumerate(sorted(results, key=lambda r: (r.signal.entry_ts, r.signal.key))):
         db.add(
             BacktestTrade(
@@ -297,7 +314,9 @@ def execute(db: Session, run: BacktestRun, client: FyersHistoryClient | None, lo
                 net_pnl=r.net,
                 r_multiple=r.r_multiple,
                 reasons=r.reasons,
-                payload=r.payload
+                payload=r.payload | {"signal": r.signal.key, "expiry": r.expiry.isoformat() if r.expiry else None,
+                                     "overrun": str(r.overrun)} if r.payload.get("kind") == btst.KIND
+                else r.payload
                 | {
                     "signal": r.signal.key,
                     "spot_entry": str(r.signal.entry),

@@ -1,6 +1,6 @@
 import { type CSSProperties, type ReactNode, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { api, ApiError, type BacktestStats, type StrategyCatalogue, type StrategyInfo } from "../lib/api";
+import { api, ApiError, type BacktestStats, type PremiumDefinition, type StrategyCatalogue, type StrategyInfo } from "../lib/api";
 import { useApi } from "../lib/useApi";
 import { useConfirm, useToast } from "../components/Dialogs";
 import { FAMILIES, GUIDE, SHARED_EXIT, type Family, type Guide, type Sketch } from "../lib/strategyGuide";
@@ -229,11 +229,18 @@ function DetailShell({ s, fam, meta, tab, setTab, onToggle, busy, actions, child
   );
 }
 
+const premiumOf = (s: StrategyInfo): PremiumDefinition | null =>
+  s.custom?.kind === "premium_breakout" ? (s.custom.definition as PremiumDefinition) : null;
+
+const holdingText = (p: PremiumDefinition) =>
+  p.policy.holding === "OVERNIGHT" ? `overnight, out ${p.policy.exit_next_day_at.slice(0, 5)} next day` : `intraday${p.policy.square_off ? `, out ${p.policy.square_off.slice(0, 5)}` : ""}`;
+
 function CustomDetail({ s, cat, onToggle, busy, onDelete, tab, setTab }: {
   s: StrategyInfo; cat: StrategyCatalogue; onToggle: () => void; busy: boolean; onDelete: () => void; tab: Tab; setTab: (t: Tab) => void;
 }) {
   const c = s.custom!;
   const w = c.window;
+  const pd = premiumOf(s);
   return (
     <DetailShell s={s} fam="custom" meta={`version ${s.version.split(".").pop()} · saved ${s.approved_at}`} tab={tab} setTab={setTab}
                  onToggle={onToggle} busy={busy}
@@ -245,7 +252,30 @@ function CustomDetail({ s, cat, onToggle, busy, onDelete, tab, setTab }: {
                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16" /><path d="M10 11v6M14 11v6" /><path d="M6 7l1 13h10l1-13" /><path d="M9 7V4h6v3" /></svg>Delete
                    </button>
                  </span>}>
-      {tab === "overview" && (
+      {pd && tab === "overview" && (
+        <>
+          <p className="sg-lead">{c.description || "Option premium breakout."}</p>
+          <div className="sb-rules">
+            <span className="sb-rules-h">How it trades</span>
+            <ul>{c.summary.map((x, i) => <li key={i}>{x}</li>)}</ul>
+          </div>
+          <div className="sg-facts">
+            <Metric label="Pick" value={`${pd.selection_time.slice(0, 5)} · ₹${pd.premium_min}–${pd.premium_max}`} />
+            <Metric label="Holding" value={pd.policy.holding === "OVERNIGHT" ? "Overnight" : "Intraday"} />
+            <Metric label="Size" value={pd.policy.sizing === "FIXED_LOTS" ? `${pd.policy.lots} lot${pd.policy.lots > 1 ? "s" : ""}` : `₹${pd.policy.risk_budget_inr?.toLocaleString("en-IN")} risk`} />
+          </div>
+        </>
+      )}
+      {pd && tab === "rules" && (
+        <dl className="sg-dl">
+          <dt>Selection</dt><dd>{c.summary[0]}.</dd>
+          <dt>Entry</dt><dd>{c.summary[1]}; filled at the ask.</dd>
+          <dt>Stop</dt><dd>{c.summary[2]}. Sold at the bid; a gap below the stop fills at the next bid.</dd>
+          <dt>Exit</dt><dd>{c.policy ? c.policy.charAt(0).toUpperCase() + c.policy.slice(1) : holdingText(pd)}. No profit target.</dd>
+          <dt>Allowance</dt><dd>Its own trade limit: it does not use up the daily limit of the other strategies.</dd>
+        </dl>
+      )}
+      {!pd && tab === "overview" && (
         <>
           <p className="sg-lead">{c.description || "Your own strategy."}</p>
           <div className="sb-rules">
@@ -259,7 +289,7 @@ function CustomDetail({ s, cat, onToggle, busy, onDelete, tab, setTab }: {
           </div>
         </>
       )}
-      {tab === "rules" && (
+      {!pd && tab === "rules" && (
         <dl className="sg-dl">
           <dt>Entry</dt><dd>Close of the first candle where every condition holds.</dd>
           <dt>Stop</dt><dd>{c.stop}, plus the 0.03% buffer (at most 0.60% from entry).</dd>
@@ -479,6 +509,7 @@ export function Strategies() {
                     const g = GUIDE[s.strategy_id];
                     const cu = s.custom;
                     if (!g && !cu) return null;
+                    const pd = premiumOf(s);
                     const edge = edgeOf(s.backtest);
                     const isSel = selected?.strategy_id === s.strategy_id;
                     return (
@@ -492,7 +523,7 @@ export function Strategies() {
                             <div className="sg-card-tags">
                               <SideBadge d={s.direction} />
                               <span className="sg-time">
-                                {cu?.window ? `${cu.window.start.slice(0, 5)}–${cu.window.end.slice(0, 5)}` : s.allowed_sessions ? s.allowed_sessions.map((x) => SESSION_LABEL[x] ?? x).join(" + ") : "Until 15:00"}
+                                {pd ? `${pd.selection_time.slice(0, 5)} pick · ${holdingText(pd)}` : cu?.window ? `${cu.window.start.slice(0, 5)}–${cu.window.end.slice(0, 5)}` : s.allowed_sessions ? s.allowed_sessions.map((x) => SESSION_LABEL[x] ?? x).join(" + ") : "Until 15:00"}
                               </span>
                             </div>
                           </div>
@@ -500,10 +531,10 @@ export function Strategies() {
                         </div>
                         {cu ? (
                           <div className="sb-rules">
-                            <span className="sb-rules-h">{s.direction === "LONG" ? "Buy" : "Sell"} when</span>
+                            <span className="sb-rules-h">{pd ? "Premium breakout" : `${s.direction === "LONG" ? "Buy" : "Sell"} when`}</span>
                             <ul>{cu.summary.slice(0, 3).map((x, i) => <li key={i}>{x}</li>)}</ul>
                             {cu.summary.length > 3 && <span className="muted small">+{cu.summary.length - 3} more</span>}
-                            <span className="sb-rules-stop">Trade: {cu.option_trade}</span>
+                            <span className="sb-rules-stop">{pd ? `Size: ${pd.policy.sizing === "FIXED_LOTS" ? `${pd.policy.lots} lot${pd.policy.lots > 1 ? "s" : ""}` : `₹${pd.policy.risk_budget_inr?.toLocaleString("en-IN")} risk`} · ${pd.policy.max_trades_per_day ?? "Settings"} trades/day` : `Trade: ${cu.option_trade}`}</span>
                           </div>
                         ) : <div className="sg-sketch-wrap"><PatternSketch s={g.sketch} title={s.name} /></div>}
                         <p className="sg-idea">{cu ? cu.description || "Your own strategy." : g.idea}</p>

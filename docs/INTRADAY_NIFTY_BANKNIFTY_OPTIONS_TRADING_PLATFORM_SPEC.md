@@ -12,6 +12,7 @@
 
 | Version | Change |
 |---|---|
+| 1.9 | Owner decisions (2026-12-23): holding period, daily trade limit and position size belong to each strategy (trade policy, §10.6); Settings only supply the defaults. New strategy-builder kind **option premium breakout** (§10.6), first instance the "BTST 9-20" strategy: contracts picked by premium at a fixed time, bought on a premium breakout, optionally held overnight. Backtest replay in §12.6, live paper trading in §13.2. Overnight paper positions are allowed for strategies whose policy says so (§5 square-off rule amended). Migration 0010 adds `premium_cycles` and lets a paper position belong to a cycle instead of an index signal. |
 | 1.8 | Owner decision (2026-12-20): the rupee loss caps are removed. No maximum loss per trade (was 0.5%) and no daily loss lock (was 1.0%, `DAILY_RISK_LOCKED` retired). Every trade is exactly one lot; it must still fit in available capital. The maximum of two trades per day stays. The target is always 2R from entry and spot stop (rulebook policy `FIXED_R`, no more `INSUFFICIENT_ROOM` rejection). It is a reference only: long options have no fixed target exit. They exit on a stop that trails behind the daily pivots and CPR after a 5-minute close beyond them, or at square-off (§10.5). Credit spreads are unchanged and close at square-off. §3, §3.1, §5.1, §10.4, §10.5, §11, §12.5, §13.1, §14.4 and §22 items 9 and 11 updated. Migration 0008 makes the cap columns of `risk_events` nullable. |
 | 1.7 | Live paper trading (Phase 6): §13.1 records the entry and exit model on live quotes, pause and emergency stop, square-off, restart recovery and what is stored; §14.4 records alert kinds, deduplication and Telegram delivery, and what is deferred (dashboard WebSocket, invalidation alerts). |
 | 1.6 | Backtesting (Phase 5): §12.5 records how backtests find contracts (FYERS expiry calendar and per-expiry contract lists), where lot sizes come from (dated reference table from NSE circulars; unknown dates are rejected), the fill and trigger model for OHLC-only option data, and how runs are stored; §10.4 now prices the long-option target at the signal time and rejects a setup whose target premium is not above its entry (`NO_OPTION_REWARD`); §22 item 12 records the first backtest results. |
@@ -72,7 +73,7 @@ Build a web-based platform for research, backtesting and paper trading of NIFTY 
 - Resolve actual available expiries, strikes, lot sizes, tick sizes and trading symbols from the current FYERS/NSE instrument or symbol master. Do not hardcode lot size, strike interval or expiry weekday.
 - The initial product preference is weekly expiry where the exchange lists it. The contract master is the source of truth: if a weekly contract is not listed for an underlying, select the next valid listed expiry according to configuration (normally the nearest monthly expiry).
 - BANKNIFTY weekly contracts must not be assumed to exist. The system must discover eligible expiries dynamically and explain the selected expiry in each setup.
-- Do not carry an intraday paper position beyond the configured square-off time. Default: square-off simulation at 15:20 IST, configurable; confirm against exchange session/holiday calendar.
+- Do not carry an intraday paper position beyond the configured square-off time. Default: square-off simulation at 15:20 IST, configurable; confirm against exchange session/holiday calendar. (v1.9) A strategy whose own trade policy is `OVERNIGHT` (§10.6) is the exception: its positions are held to its exit time on the next live session.
 
 ## 3. User requirements and fixed configuration
 
@@ -532,7 +533,7 @@ The owner can build their own strategies in the dashboard (Strategies → New st
 - **Dashboard:**
   - The builder has templates (previous-day-high breakout, EMA 9/21 crossover, RSI oversold bounce, first-candle low breakdown), a condition editor, timing and risk sections, and a "Test on a day" panel.
   - The Strategies page shows a "My strategies" group (with a "Build a strategy" card), the plain-language rules on each card, and a right-hand panel with Edit, Delete, the enable switch, backtest results and signal counts.
-- **Scope:** custom strategies run on NIFTY and BANKNIFTY, like the book strategies. FINNIFTY and MIDCPNIFTY remain chart and research data.
+- **Scope:** custom signal strategies run on NIFTY and BANKNIFTY, like the book strategies. FINNIFTY and MIDCPNIFTY remain chart and research data for them; premium-breakout strategies (§10.6) may also use FINNIFTY and MIDCPNIFTY (2026-12-23).
 
 ## 10. Options selection and payoff engine
 
@@ -587,6 +588,12 @@ Provide settings for: strategy mode (`BUY_OPTIONS`, `DEFINED_RISK_SELLING`, `BOT
 - **Scope.** Long options only. Credit spreads have no stop and close at square-off.
 - **Live.** The paper monitor applies the rule to each new final candle after the position opened, stores every move in the position payload (`trail`), and queues a `PAPER_TRAIL` alert.
 - **Backtest.** The rule is applied at each spot bar close; the new option stop applies from the next bar (half spread from the assumed spread on the bar's open). The spot-only study applies the same rule to the spot stop.
+
+### 10.6 Trade policy and option premium breakout strategies (v1.9)
+
+- **Trade policy.** Holding, daily trade limit and size are properties of a strategy, not global rules (owner decision 2026-12-23). `TradePolicy`: `holding` `INTRADAY` (closed at the policy's `square_off`, else Settings) or `OVERNIGHT` (held after the session, closed at `exit_next_day_at` on the next live session); `max_trades_per_day` (else Settings); `sizing` `FIXED_LOTS` (`lots`) or `RISK_BUDGET` (lots = rupee budget / (entry − stop) × lot size, rounded down, at most `lots`; fewer than one lot rejects with `RISK_BUDGET_TOO_SMALL`). The premium must fit the capital still free (`CAPITAL_EXCEEDED`). In this version the policy is carried by premium-breakout strategies; index-signal strategies keep the Settings values (one lot, two trades a day, 15:20 square-off).
+- **Option premium breakout** (`kind: premium_breakout`, strategy builder). Settings of its own, defaults from the owner's "BTST 9-20 Option Buying Strategy" v1.0: index NIFTY (or BANKNIFTY, FINNIFTY, MIDCPNIFTY; contracts, lot and tick sizes from the FYERS symbol master); sides CE and PE, independent; at `selection_time` (09:20, a 5-minute close) each side takes the contract of the chosen expiry whose last traded price is inside [`premium_min`, `premium_max`] (₹50–75, inclusive) and nearest `premium_target` (₹62.50); ties go to the higher volume, then OI, then the lower strike. Expiry: the nearest listed expiry, skipping one that expires that day (`skip_expiry_day`), at least `min_days_to_expiry` away. The contract and its price are frozen. Entry when the premium reaches `entry_multiplier` (1.5) × the frozen price; an untriggered entry expires at `entry_until` (`SESSION`) or stays live into the next session until the exit time (`UNTIL_EXIT`, overnight only). Stop `stop_multiplier` (0.5) × the entry fill, never moved, no target. After `max_stops_per_day` (1) stops, counted across both sides (`STRATEGY`) or per side (`PER_SIDE`), waiting sides expire (`DAY_STOP_LIMIT`). Policy: overnight, exit 09:25 next trading day, 1 lot, 2 trades a day. Re-entry after a stop is not modelled. These trades have their own allowance: they do not count against the Settings trade limit of the index strategies.
+- **Selection completeness.** If the contracts available end on the out-of-the-money side at a price still above the target, a contract further out could be nearer the target: the side is not traded (`SELECTION_DATA_INCOMPLETE`), never guessed.
 
 ## 11. Risk engine (mandatory gate)
 
@@ -715,6 +722,12 @@ If historical options data is unavailable, allow a separate `UNDERLYING_SIGNAL_B
 - **Capital.** One lot per trade (v1.8); the lot must fit in start-of-day capital, which carries the previous days' net P&L, less capital in use.
 - **Metrics.** As §12.2, plus a chronological 60/20/20 train/validation/test split of the trading days. Spot-only runs (§12.4) report index points and carry the required label.
 
+### 12.6 Premium-breakout backtests (v1.9)
+
+- **Replay** (`app/backtest/btst.py`), one cycle per strategy and trading day, on stored 5-minute option candles (no bid/ask history). The selection price is the close of each contract's latest candle at or before the selection time that day; contracts come from the FYERS contract list of the expiry and must have stored candles (the bulk download covers 10 strikes beyond each day's index range, so on most days the selection is complete; measured 2026-12-23: a ₹50–75 call and put existed at 09:20 on more than 90% of NIFTY days in every year 2019–2026).
+- **Fills.** As §12.5 (bar price = mid, assumed spread and slippage). A candle opening at or above the trigger fills at its open; one trading up to it at the trigger. A later candle opening at or below the stop fills at its open (loss beyond the stop, `STOP_GAP`); one trading down to it at the stop. An entry candle that reached the trigger on its high and also the stop is counted as stopped (`AMBIGUOUS_BAR`). Overnight positions close at the open of the first candle at or after the exit time on the next day with index candles; with no candle then, at the last close seen (`EXIT_ON_LAST_PRICE`).
+- **Report** (`metrics.premium_breakout`): why sides were not traded, results by side, year, days to expiry, overnight index gap (±0.25%) and exit reason, and counts of gap entries, next-session entries, stop gaps, ambiguous candles and losses beyond the stop. Results are attributed to the selection day. Premium strategies keep their own capital track from the run's capital.
+
 ## 13. Live paper-trading engine
 
 - Consume live FYERS data WebSocket updates.
@@ -735,6 +748,14 @@ If historical options data is unavailable, allow a separate `UNDERLYING_SIGNAL_B
 - **Controls.** `execution.paper_paused` is a global pause, kept across days and restarts: no new paper entry (the risk engine rejects with `MANUAL_PAUSE`); open positions are still managed. Emergency stop pauses and closes every open position now, on fresh quotes or else the last marked quote (flagged). A single position can be closed manually on a fresh quote. Each action is audited.
 - **Restart recovery.** All state is in PostgreSQL; the monitor reads open positions and the day's risk row on every run. A position still open from an earlier trading day (the stack was down at square-off) is closed on its last marked quote, booked to its own day, flagged `LAST_QUOTE_CLOSE` and logged as a system event; with no quote at all it stays open and is reported.
 - **Paper-only guard.** No module under `app/paper` calls a broker order or transaction endpoint; a test checks the source for order method names.
+
+### 13.2 Premium-breakout strategies in paper trading (v1.9)
+
+- **Cycle.** One `premium_cycles` row per enabled strategy and trading day holds the strategy's settings as they were, the frozen contracts, their selection prices and triggers, and each side's state (`WAITING`, `OPEN`, `DONE` with a reason). The paper monitor (every 5 seconds) runs the cycles before managing positions; all state is in PostgreSQL, so a restart carries on.
+- **Live session.** Selection, entries and exits of these positions happen only while the market is in regular hours and the data feed is live (a holiday has no ticks); outside that, positions are held untouched.
+- **Selection** from the FYERS option chain (40 strikes each side) of the strategy's expiry, using each contract's last traded price, as §10.6. If the worker reaches the selection time more than 2 minutes late, the day is recorded `SELECTION_MISSED`: a later price is never used as the selection price. Paper trading paused or off at that time records `PAPER_INACTIVE`. The selection is alerted.
+- **Entry** when a frozen contract's last traded price (`/data/quotes`) reaches the trigger, filled at the ask plus `entry_slippage_ticks`; a quote with no ask does not fill. Polling every 5 seconds can miss a spike that reverses within the interval. The stop is the stop multiplier times that fill. The position belongs to the cycle (`paper_positions.cycle_id`; no signal, setup or risk event) and to the cycle's day; it adds to the day's open risk and capital in use but not to `opened_trades`.
+- **Exits.** Stop on the bid as §13.1. Intraday: at the policy's square-off. Overnight: not at 15:20 and not by restart recovery; closed at `exit_next_day_at` in the next live session (`TIME_EXIT`), at the bid. A gap below the stop fills at the bid then. Manual close and the emergency stop apply as for every position.
 
 ## 14. Alerts and dashboard
 

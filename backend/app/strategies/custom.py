@@ -203,7 +203,85 @@ class OptionPlan(_Strict):
                 "min_days_to_expiry": self.min_days_to_expiry}
 
 
+class TradePolicy(_Strict):
+    """How a strategy's trades are held, limited and sized (spec §10.6). Each strategy carries its own; Settings
+    only supplies the defaults. INTRADAY closes at `square_off` (None = Settings -> market); OVERNIGHT keeps a
+    position open after the session and closes it at `exit_next_day_at` on the next trading day."""
+
+    holding: Literal["INTRADAY", "OVERNIGHT"] = "INTRADAY"
+    square_off: time | None = None
+    exit_next_day_at: time = time(9, 25)
+    max_trades_per_day: int | None = Field(None, ge=1, le=10)  # None = Settings -> risk
+    sizing: Literal["FIXED_LOTS", "RISK_BUDGET"] = "FIXED_LOTS"
+    lots: int = Field(1, ge=1, le=50)  # FIXED_LOTS; also the most lots a RISK_BUDGET trade may take
+    risk_budget_inr: int | None = Field(None, ge=100, le=10_000_000)  # RISK_BUDGET: rupees at risk to the stop
+
+    @model_validator(mode="after")
+    def _complete(self) -> TradePolicy:
+        if self.sizing == "RISK_BUDGET" and self.risk_budget_inr is None:
+            raise ValueError("risk budget sizing needs risk_budget_inr")
+        for t in (self.square_off, self.exit_next_day_at):
+            if t is not None and not time(9, 15) <= t <= time(15, 30):
+                raise ValueError("policy times must lie inside 09:15-15:30")
+        return self
+
+
+class PremiumBreakout(_Strict):
+    """Option premium breakout (strategy builder kind `premium_breakout`, spec §10.6). At `selection_time` each
+    side picks the contract whose last traded premium is inside [premium_min, premium_max] and nearest
+    `premium_target`, and freezes it. It is bought when its premium reaches `entry_multiplier` x the frozen
+    premium; the stop is `stop_multiplier` x the entry fill. Exits follow `policy`."""
+
+    kind: Literal["premium_breakout"]
+    underlying: Literal["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"] = "NIFTY"
+    sides: list[Literal["CE", "PE"]] = Field(default_factory=lambda: ["CE", "PE"], min_length=1, max_length=2)
+    selection_time: time = time(9, 20)
+    premium_min: Decimal = Field(Decimal(50), gt=0)
+    premium_max: Decimal = Field(Decimal(75), gt=0)
+    premium_target: Decimal = Field(Decimal("62.5"), gt=0)
+    skip_expiry_day: bool = True  # on an expiry day, use the next expiry instead of the one expiring
+    min_days_to_expiry: int = Field(0, ge=0, le=30)
+    entry_multiplier: Decimal = Field(Decimal("1.5"), gt=1, le=10)
+    entry_validity: Literal["SESSION", "UNTIL_EXIT"] = "SESSION"  # UNTIL_EXIT: an untriggered entry stays live
+    entry_until: time = time(15, 30)  # last moment an entry may trigger on the selection day
+    stop_multiplier: Decimal = Field(Decimal("0.5"), gt=0, lt=1)
+    max_stops_per_day: int = Field(1, ge=1, le=5)
+    stop_scope: Literal["STRATEGY", "PER_SIDE"] = "STRATEGY"
+    policy: TradePolicy = TradePolicy(holding="OVERNIGHT", exit_next_day_at=time(9, 25), max_trades_per_day=2)
+
+    @field_validator("sides")
+    @classmethod
+    def _unique_sides(cls, v: list[str]) -> list[str]:
+        if len(set(v)) != len(v):
+            raise ValueError("each side once")
+        return sorted(v)
+
+    @model_validator(mode="after")
+    def _check(self) -> PremiumBreakout:
+        if not self.premium_min <= self.premium_target <= self.premium_max:
+            raise ValueError("the target premium must lie inside the premium band")
+        t = self.selection_time
+        if not time(9, 20) <= t <= time(15, 0) or t.minute % 5 or t.second:
+            raise ValueError("selection time must be a 5-minute candle close between 09:20 and 15:00")
+        if not t < self.entry_until <= time(15, 30):
+            raise ValueError("entry_until must be after the selection time and no later than 15:30")
+        if self.entry_validity == "UNTIL_EXIT" and self.policy.holding != "OVERNIGHT":
+            raise ValueError("an entry can only stay live into the next session with overnight holding")
+        if self.policy.holding == "INTRADAY" and self.policy.square_off is not None \
+                and self.policy.square_off <= t:
+            raise ValueError("square-off must be after the selection time")
+        return self
+
+    @property
+    def direction(self) -> str:
+        return "BOTH" if len(self.sides) == 2 else ("LONG" if self.sides == ["CE"] else "SHORT")
+
+    def expiry_min_days(self) -> int:
+        return max(self.min_days_to_expiry, 1 if self.skip_expiry_day else 0)
+
+
 class Definition(_Strict):
+    kind: Literal["signal"] = "signal"
     direction: Literal["LONG", "SHORT"]
     conditions: list[Condition] = Field(min_length=1, max_length=MAX_CONDITIONS)
     window: Window = Window()
@@ -457,9 +535,36 @@ def _levels_used(d: Definition) -> set[str]:
     return out
 
 
+def parse_definition(raw: dict) -> Definition | PremiumBreakout:
+    """A stored or submitted definition. Definitions saved before kinds existed have no `kind`: signal."""
+    if isinstance(raw, dict) and raw.get("kind") == "premium_breakout":
+        return PremiumBreakout.model_validate(raw)
+    return Definition.model_validate(raw)
+
+
+class PremiumStrategy(Strategy):
+    """A premium-breakout strategy in the strategy registry. It emits no index signals: its decisions are made on
+    option premiums (paper trading: app.paper.premium; backtest: app.backtest.btst)."""
+
+    def __init__(self, config: StrategyConfig, shared: SharedParams, definition: PremiumBreakout):
+        self.strategy_id = config.strategy_id
+        super().__init__(config, shared)
+        self.d = definition
+
+    def scan(self, candles, context) -> list[Evaluation]:
+        return []
+
+
 def build(sid: str, name: str, version: int, definition: dict, shared: SharedParams, approved_at: date,
-          owner: str) -> CustomStrategy:
-    d = Definition.model_validate(definition)
+          owner: str) -> Strategy:
+    d = parse_definition(definition)
+    if isinstance(d, PremiumBreakout):
+        cfg = StrategyConfig(
+            strategy_id=sid, name=name, version=f"1.0.{version}", enabled=False, status="READY",
+            source_pages="-", direction=d.direction, required_levels=[], cross_index="CUSTOM",
+            allowed_sessions=None, params={}, provenance={}, approval=Approval(approved_by=owner,
+                                                                               approved_at=approved_at))
+        return PremiumStrategy(cfg, shared, d)
     return CustomStrategy(to_config(sid, name, version, d, approved_at, owner), shared, d)
 
 
@@ -521,6 +626,39 @@ def option_text(o: OptionPlan | None, direction: str) -> str:
     expiry = "nearest expiry" if o.min_days_to_expiry == 0 else f"expiry at least {o.min_days_to_expiry} day" \
         f"{'s' if o.min_days_to_expiry > 1 else ''} away"
     return f"{', else '.join(parts)}; {expiry}"
+
+
+def _n(x: Decimal) -> str:
+    return f"{x.normalize():f}"
+
+
+def policy_text(p: TradePolicy) -> str:
+    if p.holding == "OVERNIGHT":
+        hold = f"held overnight, closed at {p.exit_next_day_at:%H:%M} on the next trading day"
+    else:
+        hold = f"intraday, closed at {p.square_off:%H:%M}" if p.square_off else "intraday, Settings square-off"
+    size = (f"{p.lots} lot{'s' if p.lots > 1 else ''}" if p.sizing == "FIXED_LOTS"
+            else f"sized to ₹{p.risk_budget_inr:,} risk (at most {p.lots} lot{'s' if p.lots > 1 else ''})")
+    limit = (f"at most {p.max_trades_per_day} trade{'s' if p.max_trades_per_day > 1 else ''} a day"
+             if p.max_trades_per_day else "Settings trade limit")
+    return f"{hold}; {size}; {limit}"
+
+
+def premium_summary(d: PremiumBreakout) -> list[str]:
+    sides = " and ".join({"CE": "call", "PE": "put"}[s] for s in d.sides)
+    expiry = "next expiry (skipping one that expires that day)" if d.skip_expiry_day else "nearest expiry"
+    if d.min_days_to_expiry:
+        expiry += f", at least {d.min_days_to_expiry} days away"
+    until = "the next session's exit" if d.entry_validity == "UNTIL_EXIT" else f"{d.entry_until:%H:%M}"
+    scope = "across both sides" if d.stop_scope == "STRATEGY" else "per side"
+    return [
+        f"At {d.selection_time:%H:%M}: pick the {d.underlying} {sides} priced ₹{_n(d.premium_min)}-"
+        f"{_n(d.premium_max)} nearest ₹{_n(d.premium_target)} ({expiry}); the contract is frozen",
+        f"Buy when its premium reaches {_n(d.entry_multiplier)}× the {d.selection_time:%H:%M} premium "
+        f"(order valid until {until})",
+        f"Stop at {_n(d.stop_multiplier)}× the entry fill; at most {d.max_stops_per_day} stop"
+        f"{'s' if d.max_stops_per_day > 1 else ''} a day {scope}, then no new entries",
+    ]
 
 
 def plan_for(strategy) -> OptionPlan | None:

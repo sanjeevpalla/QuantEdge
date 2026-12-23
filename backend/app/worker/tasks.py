@@ -176,8 +176,10 @@ def paper_monitor() -> dict:
     from sqlalchemy import exists, select
 
     from app.db.models import PaperPosition
-    from app.options.service import current_health
-    from app.paper.service import fyers_quote_fetcher, monitor
+    from app.options.service import current_health, fyers_fetcher
+    from app.paper.premium import run as run_premium
+    from app.paper.service import fyers_quote_fetcher, monitor, paper_active
+    from app.settings.service import get_active
 
     now = now_utc()
     local = now.astimezone(IST)
@@ -190,8 +192,12 @@ def paper_monitor() -> dict:
             if not in_window and not db.scalar(select(exists().where(PaperPosition.status == "OPEN"))):
                 return {"idle": True}
             health = current_health(db, now)
-            return monitor(db, fyers_quote_fetcher(db), now, feed_ok=health.feed_ok,
-                           market_open=health.market_open)
+            # premium-breakout strategies (spec §13.2): selection and entries, then every position's exits
+            _, config = get_active(db)
+            premium = run_premium(db, fyers_fetcher(db), fyers_quote_fetcher(db), now, config,
+                                  live=health.market_open and health.feed_ok, active=paper_active(config))
+            out = monitor(db, fyers_quote_fetcher(db), now, feed_ok=health.feed_ok, market_open=health.market_open)
+            return out | {"premium": premium}
     finally:
         redis.delete("paper:monitor:lock")
 

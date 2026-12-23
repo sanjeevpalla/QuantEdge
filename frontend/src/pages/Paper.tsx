@@ -1,6 +1,6 @@
 import { Fragment, useState } from "react";
 import { api } from "../lib/api";
-import type { AlertOut, PaperPositionOut, PaperStatus } from "../lib/api";
+import type { AlertOut, PaperPositionOut, PaperStatus, PremiumCycleOut } from "../lib/api";
 import { useApi } from "../lib/useApi";
 import { useConfirm, useToast } from "../components/Dialogs";
 import { Status } from "../components/Status";
@@ -53,6 +53,41 @@ function Detail({ id, onChanged }: { id: string; onChanged: () => void }) {
   );
 }
 
+const STATE_LABEL: Record<string, string> = { WAITING: "waiting", OPEN: "open", DONE: "finished" };
+
+function Cycles({ day }: { day: string }) {
+  const { data, error } = useApi<{ cycles: PremiumCycleOut[] }>(`/paper/cycles?date=${day}`, 5_000);
+  const cycles = data?.cycles ?? [];
+  if (error) return <p className="error">{error}</p>;
+  if (!data || cycles.length === 0) return null;
+  return (
+    <>
+      <h2>Premium breakout</h2>
+      <p className="muted small">Contracts frozen at the selection time, the price that triggers a buy, and where each side stands. A cycle held overnight stays listed until it closes.</p>
+      <table className="compact">
+        <thead><tr><th>Day</th><th>Strategy</th><th>Expiry</th><th>Side</th><th>Contract</th><th>Price then</th><th>Buy at</th><th>State</th><th>Result</th></tr></thead>
+        <tbody>
+          {cycles.flatMap((c) => {
+            const sides = Object.entries(c.sides);
+            if (sides.length === 0) {
+              return [<tr key={c.id}><td>{c.trading_date}</td><td>{c.strategy_id}</td><td>—</td><td colSpan={6} className="small">No selection: {c.reasons.map(words).join(", ")}</td></tr>];
+            }
+            return sides.map(([side, v]) => (
+              <tr key={c.id + side}>
+                <td>{c.trading_date}</td><td>{c.strategy_id} <span className="muted small">{c.underlying}</span></td><td>{c.expiry ?? "—"}</td>
+                <td>{side}</td><td className="small">{v.strike ? `${Number(v.strike)} ${side}` : "—"}</td>
+                <td>{v.premium ?? "—"}</td><td>{v.trigger ? Number(v.trigger).toFixed(2) : "—"}</td>
+                <td><Status value={STATE_LABEL[v.state] ?? v.state.toLowerCase()} /> <span className="small muted">{v.state === "WAITING" ? "waiting for trigger" : v.state === "OPEN" ? `bought ${v.fill} · stop ${v.stop}` : words(v.reason)}</span></td>
+                <td className={tone(v.net_pnl)}>{v.net_pnl ? inr(v.net_pnl) : ""}</td>
+              </tr>
+            ));
+          })}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
 export function Paper() {
   const [day, setDay] = useState(today());
   const [open, setOpen] = useState<string | null>(null);
@@ -75,6 +110,7 @@ export function Paper() {
         <PaperEngineCard />
         <RiskStateCard />
       </div>
+      <Cycles day={day} />
       <h2>Positions</h2>
       <div className="toolbar">
         <label>Date <input type="date" value={day} onChange={(e) => setDay(e.target.value)} /></label>

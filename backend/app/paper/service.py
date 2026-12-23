@@ -7,7 +7,7 @@ Simulated only: no function here calls a broker order or transaction endpoint (C
 
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -305,11 +305,29 @@ def _trail(db: Session, pos: PaperPosition, ctx_cache: dict, today: date) -> Non
         db.flush()
 
 
+def _premium_exit(pos: PaperPosition, config: AppConfig, now: datetime, live: bool) -> ExitParams | None:
+    """Exit parameters for a premium-breakout position, or None when it must not be managed now (outside a live
+    session: overnight, a weekend or a holiday). Its time exit is its own (app.paper.premium.exit_due_at)."""
+    from app.paper.premium import exit_due_at
+
+    if not live:
+        return None
+    h, m = map(int, config.market.square_off_time.split(":"))
+    due = exit_due_at(pos.payload or {}, pos.trading_date, now.astimezone(IST).date(), time(h, m))
+    p = exit_params(config, pos.trading_date)
+    return replace(p, square_off=due or datetime(9999, 1, 1, tzinfo=IST))
+
+
 def monitor(db: Session, fetch: QuoteFetcher | None, now: datetime | None = None,
             feed_ok: bool | None = None, market_open: bool | None = None) -> dict:
     """One pass: recover positions left from earlier days, check exits, mark the rest, update the day row and
-    alerts. Idempotent; safe to run every few seconds."""
+    alerts. Idempotent; safe to run every few seconds. Premium-breakout positions follow their own holding rule
+    and are managed only in a live session (market open and feed live)."""
+    from app.core.clock import in_regular_session
+
     now = now or now_utc()
+    live = (in_regular_session(now) and now.astimezone(IST).weekday() < 5 if market_open is None else market_open) \
+        and feed_ok is not False
     _, config = get_active(db)
     today = now.astimezone(IST).date()
     out = {"open": 0, "closed": [], "stale": [], "error": None}
@@ -326,6 +344,26 @@ def monitor(db: Session, fetch: QuoteFetcher | None, now: datetime | None = None
         touched_days.add(pos.trading_date)
         st = state_of(pos)
         fresh = {k: q for k, q in quotes.items() if k in {leg.contract_key for leg in st.legs}}
+        if (pos.payload or {}).get("kind") == "premium_breakout":
+            p = _premium_exit(pos, config, now, live)
+            if p is None:
+                out["open"] += 1
+                continue
+            plan = check_exit(st, fresh, now, p, _last_quotes(pos))
+            if plan is not None:
+                if plan.reason == "SQUARE_OFF" and pos.payload.get("policy", {}).get("holding") == "OVERNIGHT":
+                    plan = ExitPlan("TIME_EXIT", plan.fills, plan.flags)
+                close_position(db, pos, plan, config, now)
+                out["closed"].append({"id": str(pos.id), "reason": plan.reason})
+                continue
+            usable = {k: q for k, q in fresh.items() if q.fresh(now, p.max_quote_age_s)}
+            if usable:
+                pos.last_quotes = {**(pos.last_quotes or {}), **{k: q.as_dict() for k, q in usable.items()}}
+            mtm = mark_to_market(st, _last_quotes(pos))
+            if mtm is not None:
+                pos.unrealized_pnl, pos.last_marked_at = _q2(mtm), now
+            out["open"] += 1
+            continue
         if pos.trading_date < today:
             plan = forced_exit(st, {**_last_quotes(pos)}, RECOVERY_CLOSE, exit_params(config, pos.trading_date))
             if plan is None:
@@ -424,7 +462,8 @@ def position_dict(p: PaperPosition, detail: bool = False, db: Session | None = N
            "unrealized_pnl": s(p.unrealized_pnl), "last_quotes": p.last_quotes,
            "last_marked_at": p.last_marked_at.isoformat() if p.last_marked_at else None,
            "gross_pnl": s(p.gross_pnl), "charges": s(p.charges), "net_pnl": s(p.net_pnl), "overrun": s(p.overrun),
-           "flags": p.flags, "signal_id": str(p.signal_id), "spot_stop": (p.payload or {}).get("spot_stop"),
+           "flags": p.flags, "signal_id": str(p.signal_id) if p.signal_id else None,
+           "cycle_id": str(p.cycle_id) if p.cycle_id else None, "spot_stop": (p.payload or {}).get("spot_stop"),
            "trail": (p.payload or {}).get("trail", [])}
     if detail and db is not None:
         orders = db.scalars(select(PaperOrder).where(PaperOrder.position_id == p.id)
