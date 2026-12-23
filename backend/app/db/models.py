@@ -309,12 +309,13 @@ class RiskEvent(Base):
 
 
 class DailyRiskState(Base):
-    """One row per trading day (spec §16 `daily_risk_state`). Positions arrive in Phase 6; until then the
-    counters stay at zero and the row records the day's start capital and any lock or pause."""
+    """One row per trading day and strategy account (spec §16 `daily_risk_state`; per strategy since v1.11,
+    migration 0012). Rows from before carry the account "SHARED" (the former single paper account)."""
 
     __tablename__ = "daily_risk_state"
 
     trading_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    strategy_id: Mapped[str] = mapped_column(String(10), primary_key=True)
     start_capital: Mapped[Decimal] = mapped_column(Numeric(16, 2))
     opened_trades: Mapped[int] = mapped_column(Integer, default=0)
     realized_pnl: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
@@ -419,6 +420,7 @@ class PaperPosition(Base):
     option_setup_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("option_setups.id"))
     risk_event_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("risk_events.id"))
     cycle_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("premium_cycles.id"), index=True)
+    account: Mapped[str] = mapped_column(String(10), index=True)  # the strategy whose paper account it uses
     underlying: Mapped[str] = mapped_column(String(20))
     strategy_ids: Mapped[list[str]] = mapped_column(JSONB)
     direction: Mapped[str] = mapped_column(String(5))

@@ -69,19 +69,26 @@ def test_settings_versioning_and_audit(client):
     assert s["version"] == 1 and s["config"]["risk"]["lots_per_trade"] == 1
 
     h = {"X-CSRF-Token": csrf}
-    r = client.put("/api/v1/settings/risk", json={"values": {"max_trades_per_day": 1}}, headers=h)
+    # Capital and limits are per strategy (spec v1.11): no global risk or capital section to edit.
+    for gone in ("risk", "capital"):
+        r = client.put(f"/api/v1/settings/{gone}", json={"values": {}, "confirm": True}, headers=h)
+        assert r.status_code == 404
+    acct = {"S01": {"capital_inr": 200_000, "max_trades_per_day": 1, "gap_buffer_pct_of_stop": 25}}
+    r = client.put("/api/v1/settings/strategies", json={"values": {"accounts": acct}}, headers=h)
     assert r.status_code == 428  # confirm required
-    r = client.put("/api/v1/settings/risk", json={"values": {"max_trades_per_day": 3}, "confirm": True}, headers=h)
-    assert r.status_code == 422
-    r = client.put("/api/v1/settings/risk", json={"values": {"max_trades_per_day": 1}, "confirm": True}, headers=h)
+    r = client.put("/api/v1/settings/strategies", json={"values": {"accounts": {"S01": {"max_trades_per_day": 3}}},
+                                                       "confirm": True}, headers=h)
+    assert r.status_code == 422  # above the spec ceiling for a book strategy
+    r = client.put("/api/v1/settings/strategies", json={"values": {"accounts": acct}, "confirm": True}, headers=h)
     assert r.status_code == 200 and r.json()["version"] == 2
+    assert r.json()["config"]["strategies"]["accounts"]["S01"]["capital_inr"] == 200_000
     r = client.put("/api/v1/settings/alerts", json={"values": {"telegram_enabled": False}}, headers=h)
     assert r.json()["version"] == 3
     assert client.put("/api/v1/settings/app", json={"values": {}}, headers=h).status_code == 404
 
     audit = client.get("/api/v1/audit").json()
     changes = [a for a in audit if a["action"] == "SETTINGS_CHANGED"]
-    assert changes[-1]["details"]["changed"] == {"max_trades_per_day": {"old": 2, "new": 1}}
+    assert changes[-1]["details"]["changed"] == {"accounts": {"old": {}, "new": acct}}
 
 
 def test_strategy_catalogue_lists_all_fifteen_with_stats(client):
@@ -329,6 +336,7 @@ def test_options_and_risk_pipeline(client):
     assert body["option_setups"][0]["per_lot"]["risk"]
     r = client.get("/api/v1/risk/status")
     assert r.status_code == 200 and r.json()["lots_per_trade"] == 1 and "per_trade_cap" not in r.json()
+    assert isinstance(r.json()["accounts"], list) and "start_capital" in r.json()["total"]
 
 
 def test_paper_trading_pipeline(client):
@@ -380,7 +388,7 @@ def test_paper_trading_pipeline(client):
     with session_scope() as db:
         update_section(db, "strategies", {"enabled": ["S01"]}, "test")
         update_section(db, "alerts", {"telegram_enabled": True}, "test")
-        db.get(DailyRiskState, date(2026, 12, 21)).start_capital = Decimal(10_000_000)  # room for one lot
+        db.get(DailyRiskState, (date(2026, 12, 21), "S01")).start_capital = Decimal(10_000_000)  # room for one lot
         sig = signal("test|NIFTY|S01@0.2.0|LONG|paper")
         db.add(sig)
         db.flush()
@@ -388,7 +396,7 @@ def test_paper_trading_pipeline(client):
         assert decisions[0].allowed, decisions[0].reasons
         pos = db.scalar(select(PaperPosition).where(PaperPosition.signal_id == sig.id))
         assert pos.status == "OPEN" and pos.structure == "LONG_CALL" and pos.lots >= 1
-        day = db.get(DailyRiskState, date(2026, 12, 21))
+        day = db.get(DailyRiskState, (date(2026, 12, 21), "S01"))
         assert day.opened_trades == 1 and day.open_risk == pos.planned_risk
         leg = pos.legs[0]
         stop = Decimal(pos.stop_premium)
@@ -401,7 +409,7 @@ def test_paper_trading_pipeline(client):
         pos = db.get(PaperPosition, pos_id)
         assert pos.status == "CLOSED" and pos.legs[0]["exit"] == str(stop - 5 - Decimal("0.05"))
         assert pos.net_pnl < 0 and pos.net_pnl == pos.gross_pnl - pos.charges
-        day = db.get(DailyRiskState, date(2026, 12, 21))
+        day = db.get(DailyRiskState, (date(2026, 12, 21), "S01"))
         assert day.open_risk == 0 and day.capital_in_use == 0 and day.realized_pnl == pos.gross_pnl
         orders = db.scalars(select(PaperOrder).where(PaperOrder.position_id == pos_id)).all()
         assert sorted(o.intent for o in orders) == ["ENTRY", "EXIT"]
@@ -425,11 +433,12 @@ def test_paper_trading_pipeline(client):
         # Restart recovery: a position left open on an earlier day closes on its last quote, flagged.
         setup_row = db.scalar(select(OptionSetupRow).where(OptionSetupRow.signal_id == sig2.id))
         ev = db.scalar(select(RiskEvent).where(RiskEvent.option_setup_id == setup_row.id))
-        db.add(DailyRiskState(trading_date=date(2026, 12, 18), start_capital=100000, opened_trades=1,
+        db.add(DailyRiskState(trading_date=date(2026, 12, 18), strategy_id="S01", start_capital=100000, opened_trades=1,
                               realized_pnl=0, unrealized_pnl=0, charges=0, open_risk=400, capital_in_use=6000,
                               locks=[], manual_pause=False))
         old = PaperPosition(trading_date=date(2026, 12, 18), signal_id=sig2.id, option_setup_id=setup_row.id,
-                            risk_event_id=ev.id, underlying="NIFTY", strategy_ids=["S01"], direction="LONG",
+                            risk_event_id=ev.id, account="S01", underlying="NIFTY", strategy_ids=["S01"],
+                            direction="LONG",
                             structure="LONG_CALL", mode="BUY_OPTIONS", status="OPEN", expiry=date(2026, 12, 22),
                             lots=1, lot_size=65, quantity=65, legs=[leg | {"entry": "90"}], stop_premium=80,
                             target_premium=110, planned_risk=400, capital=6000,
@@ -442,7 +451,7 @@ def test_paper_trading_pipeline(client):
         out = monitor(db, None, now + timedelta(minutes=4))
         assert {"id": str(old.id), "reason": "RECOVERY_CLOSE"} in out["closed"]
         assert "LAST_QUOTE_CLOSE" in old.flags and old.net_pnl is not None
-        assert db.get(DailyRiskState, date(2026, 12, 18)).open_risk == 0
+        assert db.get(DailyRiskState, (date(2026, 12, 18), "S01")).open_risk == 0
 
     csrf = _login(client)
     h = {"X-CSRF-Token": csrf}
@@ -498,7 +507,7 @@ def test_paper_trailing_stop(client, monkeypatch):
     monkeypatch.setattr("app.strategies.service.build_context", lambda db, und, d: (candles, sctx, []))
 
     with session_scope() as db:
-        day = db.get(DailyRiskState, date(2026, 12, 21))
+        day = db.get(DailyRiskState, (date(2026, 12, 21), "S01"))
         if day is not None:  # earlier tests used the day's two trades
             day.opened_trades, day.locks = 0, []
         update_section(db, "execution", {"paper_paused": False}, "test")
@@ -542,8 +551,9 @@ def test_backtest_api_spot_study(client, monkeypatch):
                                                   "underlyings": ["NIFTY"]}, headers=h)
     assert bad.status_code == 422
     over = client.post("/api/v1/backtests", json={"start_date": "2026-12-01", "end_date": "2026-12-18",
-                                                   "underlyings": ["NIFTY"], "max_trades_per_day": 5}, headers=h)
-    assert over.status_code == 422  # above the spec ceiling
+                                                   "underlyings": ["NIFTY"], "strategies": ["S01"],
+                                                   "accounts": {"S01": {"max_trades_per_day": 5}}}, headers=h)
+    assert over.status_code == 422  # above the spec ceiling for a book strategy
     r = client.post("/api/v1/backtests", json={"start_date": "2026-12-14", "end_date": "2026-12-18",
                                                 "underlyings": ["NIFTY"], "mode": "UNDERLYING_SIGNAL_BACKTEST"},
                     headers=h)
@@ -637,7 +647,8 @@ def test_premium_breakout_paper_cycle(client):
         pos = db.scalar(select(PaperPosition).where(PaperPosition.cycle_id == cyc.id))
         assert pos.status == "OPEN" and pos.structure == "LONG_CE" and pos.lots == 1 and pos.quantity == 65
         assert pos.legs[0]["entry"] == "93.55" and Decimal(pos.stop_premium) == Decimal("46.75")
-        assert db.get(DailyRiskState, day).opened_trades == 0  # its own allowance
+        assert db.get(DailyRiskState, (day, "C900")).opened_trades == 1  # the strategy's own account
+        assert pos.account == "C900"
         assert cyc.sides["CE"]["state"] == "OPEN"
 
         # held past square-off, through the night, and not force-closed by restart recovery the next morning

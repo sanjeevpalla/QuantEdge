@@ -107,7 +107,7 @@ def fetch_quotes(fetch: QuoteFetcher | None, legs: list[dict], now: datetime) ->
 def _day(row: DailyRiskState) -> DayRisk:
     return DayRisk(row.trading_date, Decimal(row.start_capital), row.opened_trades, Decimal(row.realized_pnl),
                    Decimal(row.unrealized_pnl), Decimal(row.charges), Decimal(row.open_risk),
-                   Decimal(row.capital_in_use), frozenset(row.locks), row.manual_pause)
+                   Decimal(row.capital_in_use), frozenset(row.locks), row.manual_pause, row.strategy_id)
 
 
 def _store_day(row: DailyRiskState, day: DayRisk) -> None:
@@ -159,7 +159,8 @@ def open_position(db: Session, sig: StrategySignal, setup: OptionSetup, setup_ro
              "side": leg.side, "strike": str(leg.quote.contract.strike), "option_type": leg.quote.contract.option_type,
              "tick": str(leg.quote.contract.tick_size), "entry": str(leg.fill)} for leg in setup.legs]
     pos = PaperPosition(trading_date=d, signal_id=sig.id, option_setup_id=setup_row.id, risk_event_id=event.id,
-                        underlying=sig.underlying, strategy_ids=list(sig.strategy_ids), direction=sig.direction,
+                        account=sig.strategy_id, underlying=sig.underlying, strategy_ids=list(sig.strategy_ids),
+                        direction=sig.direction,
                         structure=setup.structure, mode=setup.mode, status="OPEN", expiry=setup.expiry,
                         lots=decision.lots, lot_size=setup.lot_size, quantity=decision.quantity, legs=legs,
                         stop_premium=setup.stop_premium, target_premium=setup.target_premium,
@@ -186,7 +187,7 @@ def open_position(db: Session, sig: StrategySignal, setup: OptionSetup, setup_ro
         db.add(PaperFill(order_id=order.id, contract_key=order.contract_key, side=leg.side,
                          quantity=decision.quantity, price=leg.fill, bid=leg.quote.bid, ask=leg.quote.ask,
                          quote_ts=leg.quote.quote_ts, slippage_ticks=config.options.entry_slippage_ticks, ts=now))
-    row = db.get(DailyRiskState, d)
+    row = db.get(DailyRiskState, (d, pos.account))
     _store_day(row, record_open(_day(row), decision))
     A.queue(db, f"{sig.dedupe_key}|SETUP", A.SETUP_APPROVED, d,
             A.setup_message(sig, setup, decision, chain_fetched_at, list(sig.flags)), {"position_id": str(pos.id)})
@@ -211,7 +212,7 @@ def close_position(db: Session, pos: PaperPosition, plan: ExitPlan, config: AppC
                          slippage_ticks=config.execution.exit_slippage_ticks, ts=now, flags=list(plan.flags)))
     exits = {f.contract_key: str(f.price) for f in plan.fills}
     pos.legs = [leg | {"exit": exits[leg["contract_key"]]} for leg in pos.legs]
-    row = db.get(DailyRiskState, pos.trading_date)
+    row = db.get(DailyRiskState, (pos.trading_date, pos.account))
     day = _day(row)
     day = replace(day, unrealized_pnl=day.unrealized_pnl - Decimal(pos.unrealized_pnl or 0))
     day, overrun = record_close(day, Decimal(pos.planned_risk), result.gross, result.charges.total,
@@ -244,10 +245,10 @@ def _feed_alerts(db: Session, d: date, feed_ok: bool, market_open: bool, now: da
                 f"{A.PAPER_LABEL}\nMarket data feed live again at {A.ist(now)} IST.")
 
 
-def _persist_locks(db: Session, d: date, config: AppConfig) -> None:
+def _persist_locks(db: Session, d: date, account: str, config: AppConfig) -> None:
     from app.options.service import limits_for, persist_locks
 
-    row = db.get(DailyRiskState, d)
+    row = db.get(DailyRiskState, (d, account))
     if row is not None:
         day = _day(row)
         persist_locks(db, day, limits_for(day, config))
@@ -338,10 +339,10 @@ def monitor(db: Session, fetch: QuoteFetcher | None, now: datetime | None = None
     legs = [leg for p in positions for leg in p.legs]
     quotes, err = fetch_quotes(fetch, legs, now) if positions else ({}, None)
     out["error"] = err
-    touched_days = {today}
+    touched_days: set[tuple[date, str]] = set()  # (trading date, strategy account)
     ctx_cache: dict = {}
     for pos in positions:
-        touched_days.add(pos.trading_date)
+        touched_days.add((pos.trading_date, pos.account))
         st = state_of(pos)
         fresh = {k: q for k, q in quotes.items() if k in {leg.contract_key for leg in st.legs}}
         if (pos.payload or {}).get("kind") == "premium_breakout":
@@ -395,13 +396,16 @@ def monitor(db: Session, fetch: QuoteFetcher | None, now: datetime | None = None
         if len(usable) < len(st.legs):
             out["stale"].append(str(pos.id))
         out["open"] += 1
-    for d in touched_days:
-        row = db.get(DailyRiskState, d)
+    touched_days |= {(today, a) for a in db.scalars(select(DailyRiskState.strategy_id).where(
+        DailyRiskState.trading_date == today)).all()}
+    for d, account in sorted(touched_days):
+        row = db.get(DailyRiskState, (d, account))
         if row is not None:
             opens = db.scalars(select(PaperPosition.unrealized_pnl).where(
-                PaperPosition.trading_date == d, PaperPosition.status == "OPEN")).all()
+                PaperPosition.trading_date == d, PaperPosition.account == account,
+                PaperPosition.status == "OPEN")).all()
             row.unrealized_pnl = _q2(sum((Decimal(x) for x in opens), Decimal(0)))
-        _persist_locks(db, d, config)
+        _persist_locks(db, d, account, config)
     db.flush()
     return out
 
@@ -454,7 +458,8 @@ def position_dict(p: PaperPosition, detail: bool = False, db: Session | None = N
         return None if x is None else str(x)
 
     out = {"id": str(p.id), "trading_date": p.trading_date.isoformat(), "underlying": p.underlying,
-           "strategy_ids": p.strategy_ids, "direction": p.direction, "structure": p.structure, "mode": p.mode,
+           "strategy_ids": p.strategy_ids, "account": p.account, "direction": p.direction,
+           "structure": p.structure, "mode": p.mode,
            "status": p.status, "expiry": p.expiry.isoformat(), "lots": p.lots, "quantity": p.quantity,
            "legs": p.legs, "stop_premium": s(p.stop_premium), "target_premium": s(p.target_premium),
            "planned_risk": s(p.planned_risk), "capital": s(p.capital), "opened_at": p.opened_at.isoformat(),

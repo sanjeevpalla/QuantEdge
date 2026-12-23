@@ -576,3 +576,22 @@ button.toast-x:hover { color: var(--text); background: none; }
 /* Version line under a strategy-builder strategy's name (each version is a strategy of its own) */
 .sg-version { margin-top: .1rem; font-size: .78rem; font-weight: 600; color: var(--muted); letter-spacing: .01em; }
 .sg-detail-title .sg-version { font-size: .82rem; }
+
+/* Strategy paper accounts (spec v1.11): enable dialog, detail panel, backtest form */
+.acct-dlg { width: min(520px, 100%); }
+.acct-dlg h2 { margin-top: 0; }
+.acct-name { margin: .9rem 0 .2rem; font-weight: 650; font-size: .95rem; }
+.acct-name span { margin-left: .35rem; color: var(--muted); font-weight: 600; font-size: .8rem; }
+.acct-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6rem; margin: .5rem 0 .4rem; }
+.acct-fields label { display: flex; flex-direction: column; gap: .25rem; font-size: .8rem; color: var(--muted); font-weight: 600; }
+.acct-fields input, .acct-fields select { width: 100%; font-size: .9rem; }
+.acct-fields.compact { margin: 0; gap: .45rem; }
+.acct-fields.compact label { font-size: .74rem; }
+.sg-account { display: flex; align-items: center; gap: .6rem; margin: .6rem 0 0; padding: .5rem .7rem; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--panel-2); font-size: .84rem; }
+.sg-account b { font-weight: 650; }
+.sg-account .muted { flex: 1; min-width: 0; }
+.bt-accounts { width: 100%; margin: .4rem 0 .2rem; }
+.bt-accounts td { vertical-align: middle; }
+.bt-accounts .acct-fields { min-width: 26rem; }
+.acct-table td, .acct-table th { font-size: .85rem; }

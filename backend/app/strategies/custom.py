@@ -216,17 +216,22 @@ class OptionPlan(_Strict):
 
 
 class TradePolicy(_Strict):
-    """How a strategy's trades are held, limited and sized (spec §10.6). Each strategy carries its own; Settings
-    only supplies the defaults. INTRADAY closes at `square_off` (None = Settings -> market); OVERNIGHT keeps a
-    position open after the session and closes it at `exit_next_day_at` on the next trading day."""
+    """How a strategy's trades are held and sized (spec §10.6). INTRADAY closes at `square_off` (None = Settings ->
+    market); OVERNIGHT keeps a position open after the session and closes it at `exit_next_day_at` on the next
+    trading day. The daily trade limit and capital belong to the strategy's account, set when it is backtested or
+    paper traded (spec v1.11); a stored `max_trades_per_day` is ignored."""
 
     holding: Literal["INTRADAY", "OVERNIGHT"] = "INTRADAY"
     square_off: time | None = None
     exit_next_day_at: time = time(9, 25)
-    max_trades_per_day: int | None = Field(None, ge=1, le=10)  # None = Settings -> risk
     sizing: Literal["FIXED_LOTS", "RISK_BUDGET"] = "FIXED_LOTS"
     lots: int = Field(1, ge=1, le=50)  # FIXED_LOTS; also the most lots a RISK_BUDGET trade may take
     risk_budget_inr: int | None = Field(None, ge=100, le=10_000_000)  # RISK_BUDGET: rupees at risk to the stop
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_account_limit(cls, v):
+        return {k: x for k, x in v.items() if k != "max_trades_per_day"} if isinstance(v, dict) else v
 
     @model_validator(mode="after")
     def _complete(self) -> TradePolicy:
@@ -259,7 +264,7 @@ class PremiumBreakout(_Strict):
     stop_multiplier: Decimal = Field(Decimal("0.5"), gt=0, lt=1)
     max_stops_per_day: int = Field(1, ge=1, le=5)
     stop_scope: Literal["STRATEGY", "PER_SIDE"] = "STRATEGY"
-    policy: TradePolicy = TradePolicy(holding="OVERNIGHT", exit_next_day_at=time(9, 25), max_trades_per_day=2)
+    policy: TradePolicy = TradePolicy(holding="OVERNIGHT", exit_next_day_at=time(9, 25))
 
     @field_validator("sides")
     @classmethod
@@ -651,9 +656,7 @@ def policy_text(p: TradePolicy) -> str:
         hold = f"intraday, closed at {p.square_off:%H:%M}" if p.square_off else "intraday, Settings square-off"
     size = (f"{p.lots} lot{'s' if p.lots > 1 else ''}" if p.sizing == "FIXED_LOTS"
             else f"sized to ₹{p.risk_budget_inr:,} risk (at most {p.lots} lot{'s' if p.lots > 1 else ''})")
-    limit = (f"at most {p.max_trades_per_day} trade{'s' if p.max_trades_per_day > 1 else ''} a day"
-             if p.max_trades_per_day else "Settings trade limit")
-    return f"{hold}; {size}; {limit}"
+    return f"{hold}; {size}"
 
 
 def premium_summary(d: PremiumBreakout) -> list[str]:

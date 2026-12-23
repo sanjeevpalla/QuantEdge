@@ -120,7 +120,7 @@ class _Leg:
 @dataclass(frozen=True)
 class CycleParams:
     sim: SimParams  # spread, slippage, brokerage
-    max_trades: int  # the strategy's own limit, else Settings
+    max_trades: int  # the strategy account's daily trade limit (spec v1.11)
     square_off: time  # intraday holding: the strategy's own, else Settings
     capital: Decimal  # available at the start of the cycle
 
@@ -453,7 +453,6 @@ def run_strategy(db, client, sid: str, d: PremiumBreakout, start: date, end: dat
     cal = bd.calendar(db, client, und, start, end, today)
     symbols_cache: dict[date, dict] = {}
     overnight = d.policy.holding == "OVERNIGHT"
-    max_trades = d.policy.max_trades_per_day or max_trades
     results: list[TradeResult] = []
     for day in in_range:
         next_day = nxt.get(day) if overnight else None

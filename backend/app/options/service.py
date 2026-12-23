@@ -39,7 +39,7 @@ from app.options.setups import (
     signal_age_ok,
 )
 from app.risk.engine import DayRisk, Health, RiskDecision, RiskLimits, RiskState, evaluate
-from app.settings.schema import AppConfig
+from app.settings.schema import DEFAULT_ACCOUNT, AppConfig, StrategyAccount
 from app.settings.service import get_active
 
 ChainFetcher = Callable[[str, date, int], dict]
@@ -63,7 +63,8 @@ def with_strategy_options(db: Session, sig: StrategySignal, config: AppConfig) -
     return config.model_copy(update={"options": opts}), f"STRATEGY:{ids[0]}"
 
 
-def setup_params(config: AppConfig) -> SetupParams:
+def setup_params(config: AppConfig, account: StrategyAccount | None = None) -> SetupParams:
+    """Setup rules from Settings -> options; the gap buffer is the strategy account's (spec v1.11)."""
     o, m = config.options, config.market
     h, mi = map(int, m.square_off_time.split(":"))
     return SetupParams(
@@ -73,7 +74,7 @@ def setup_params(config: AppConfig) -> SetupParams:
         min_premium=Decimal(str(o.min_premium_inr)), max_premium=Decimal(str(o.max_premium_inr)),
         max_quote_age_seconds=o.max_quote_age_seconds, entry_slippage_ticks=o.entry_slippage_ticks,
         min_stop_to_spread_multiple=Decimal(str(o.min_stop_to_spread_multiple)),
-        gap_buffer_pct_of_stop=Decimal(config.risk.slippage_gap_buffer_pct_of_stop),
+        gap_buffer_pct_of_stop=Decimal((account or DEFAULT_ACCOUNT).gap_buffer_pct_of_stop),
         risk_free_rate_pct=Decimal(str(o.risk_free_rate_pct)),
         brokerage_per_order=Decimal(str(o.brokerage_per_order_inr)), square_off=time(h, mi),
         reprice_at_square_off=o.reprice_stop_at_square_off)
@@ -116,14 +117,15 @@ def fetch_chain(db: Session, underlying: str, today: date, config: AppConfig, fe
 
 
 # ---- risk state --------------------------------------------------------------------------------------------
-def day_risk(db: Session, d: date, config: AppConfig) -> DayRisk:
-    """Today's risk row, created on first use with start-of-day capital = initial capital + all earlier days'
-    net P&L (spec §3: caps are a share of start-of-day capital/equity)."""
-    row = db.get(DailyRiskState, d)
+def day_risk(db: Session, d: date, config: AppConfig, sid: str) -> DayRisk:
+    """Strategy `sid`'s risk row for day `d` (its own paper account, spec v1.11), created on first use with
+    start-of-day capital = the account's capital + the account's net P&L of all earlier days."""
+    row = db.get(DailyRiskState, (d, sid))
     if row is None:
         prior = db.execute(select(func.coalesce(func.sum(DailyRiskState.realized_pnl - DailyRiskState.charges), 0))
-                           .where(DailyRiskState.trading_date < d)).scalar_one()
-        row = DailyRiskState(trading_date=d, start_capital=Decimal(config.capital.initial_capital_inr) + prior,
+                           .where(DailyRiskState.trading_date < d, DailyRiskState.strategy_id == sid)).scalar_one()
+        capital = config.strategies.account(sid).capital_inr
+        row = DailyRiskState(trading_date=d, strategy_id=sid, start_capital=Decimal(capital) + prior,
                              opened_trades=0, realized_pnl=0, unrealized_pnl=0, charges=0, open_risk=0,
                              capital_in_use=0, locks=[], manual_pause=False)
         db.add(row)
@@ -131,11 +133,13 @@ def day_risk(db: Session, d: date, config: AppConfig) -> DayRisk:
     paused = row.manual_pause or config.execution.paper_paused or not config.execution.paper_trading_enabled
     return DayRisk(d, Decimal(row.start_capital), row.opened_trades, Decimal(row.realized_pnl),
                    Decimal(row.unrealized_pnl), Decimal(row.charges), Decimal(row.open_risk),
-                   Decimal(row.capital_in_use), frozenset(row.locks), paused)
+                   Decimal(row.capital_in_use), frozenset(row.locks), paused, sid)
 
 
 def limits_for(day: DayRisk, config: AppConfig) -> RiskLimits:
-    return RiskLimits(max_trades=config.risk.max_trades_per_day, lots_per_trade=config.risk.lots_per_trade)
+    """The day's limits for the account the DayRisk belongs to."""
+    return RiskLimits(max_trades=config.strategies.account(day.account).max_trades_per_day,
+                      lots_per_trade=config.risk.lots_per_trade)
 
 
 def current_health(db: Session, now: datetime) -> Health:
@@ -153,7 +157,7 @@ def current_health(db: Session, now: datetime) -> Health:
 
 def persist_locks(db: Session, day: DayRisk, limits: RiskLimits) -> None:
     locked = day.with_locks(limits).locked
-    row = db.get(DailyRiskState, day.trading_date)
+    row = db.get(DailyRiskState, (day.trading_date, day.account))
     if row is not None and set(row.locks) != set(locked):
         row.locks = sorted(locked)
 
@@ -161,7 +165,7 @@ def persist_locks(db: Session, day: DayRisk, limits: RiskLimits) -> None:
 # ---- the pipeline ------------------------------------------------------------------------------------------
 def build_setups(sig: StrategySignal, chain: ChainSnapshot | None, config: AppConfig,
                  now: datetime) -> list[OptionSetup]:
-    p = setup_params(config)
+    p = setup_params(config, config.strategies.account(sig.strategy_id))
     d = now.astimezone(IST).date()
     out: list[OptionSetup] = []
     for mode in config.options.modes:
@@ -203,7 +207,7 @@ def prepare_signal(db: Session, sig: StrategySignal, fetcher: ChainFetcher | Non
     setups = build_setups(sig, chain, config, now) if sig.direction else []
     for st in setups:
         st.reasons = list(dict.fromkeys(reasons_common + st.reasons))
-    day = day_risk(db, d, config)
+    day = day_risk(db, d, config, sig.strategy_id)  # a merged signal trades in its primary strategy's account
     limits = limits_for(day, config)
     health = health or current_health(db, now)
     enabled = sig.strategy_id in config.strategies.enabled and not sig.research
@@ -236,7 +240,7 @@ def prepare_signal(db: Session, sig: StrategySignal, fetcher: ChainFetcher | Non
         from app.paper.service import open_position
 
         open_position(db, sig, *chosen, config, now, chain.fetched_at if chain else None)
-    persist_locks(db, day_risk(db, d, config), limits)
+    persist_locks(db, day_risk(db, d, config, sig.strategy_id), limits)
     db.flush()
     return decisions
 
@@ -250,21 +254,45 @@ def pending_signals(db: Session, d: date) -> list[StrategySignal]:
 
 
 def risk_status(db: Session, now: datetime | None = None) -> dict:
+    """Today's state of every enabled strategy's paper account (spec v1.11), plus the totals."""
     now = now or now_utc()
     _, config = get_active(db)
     d = now.astimezone(IST).date()
-    day = day_risk(db, d, config)
-    limits = limits_for(day, config)
     health = current_health(db, now)
-    state = day.state(limits, health)
+    held = db.scalars(select(DailyRiskState.strategy_id).where(  # "SHARED" = the pre-v1.11 account, history only
+        DailyRiskState.trading_date == d, DailyRiskState.strategy_id != "SHARED")).all()
+    accounts = []
+    for sid in sorted(set(config.strategies.enabled) | set(held)):
+        day = day_risk(db, d, config, sid)
+        limits = limits_for(day, config)
+        a = config.strategies.account(sid)
+        accounts.append({
+            "strategy_id": sid, "enabled": sid in config.strategies.enabled, "state": day.state(limits, health).value,
+            "capital_inr": a.capital_inr, "gap_buffer_pct_of_stop": a.gap_buffer_pct_of_stop,
+            "start_capital": str(day.start_capital), "max_trades": limits.max_trades,
+            "opened_trades": day.opened_trades, "daily_net_pnl": str(day.daily_net_pnl),
+            "open_risk": str(day.open_risk), "capital_in_use": str(day.capital_in_use),
+            "locks": sorted(day.with_locks(limits).locked)})
+    paused = config.execution.paper_paused or not config.execution.paper_trading_enabled
+    if paused:
+        state = RiskState.MANUAL_PAUSE
+    elif health.reasons():
+        state = RiskState.DATA_GUARD
+    elif accounts and all(x["state"] == RiskState.TRADE_LIMIT_REACHED for x in accounts if x["enabled"]):
+        state = RiskState.TRADE_LIMIT_REACHED
+    else:
+        state = RiskState.NORMAL
+
+    def total(k: str) -> str:
+        return str(sum((Decimal(x[k]) for x in accounts), Decimal(0)))
+
     return {
         "trading_date": d.isoformat(), "state": state.value,
         "data_guard_reasons": health.reasons() if state == RiskState.DATA_GUARD else [],
-        "start_capital": str(day.start_capital), "lots_per_trade": limits.lots_per_trade,
-        "max_trades": limits.max_trades,
-        "opened_trades": day.opened_trades, "daily_net_pnl": str(day.daily_net_pnl),
-        "open_risk": str(day.open_risk), "capital_in_use": str(day.capital_in_use),
-        "locks": sorted(day.with_locks(limits).locked), "manual_pause": day.manual_pause,
+        "lots_per_trade": config.risk.lots_per_trade, "manual_pause": paused, "accounts": accounts,
+        "total": {"start_capital": total("start_capital"), "daily_net_pnl": total("daily_net_pnl"),
+                  "open_risk": total("open_risk"), "capital_in_use": total("capital_in_use"),
+                  "opened_trades": sum(x["opened_trades"] for x in accounts)},
         "health": {"feed_ok": health.feed_ok, "broker_ok": health.broker_ok, "master_ok": health.master_ok,
                    "market_open": health.market_open},
     }

@@ -38,8 +38,6 @@ export function Settings() {
       {settings.error && <p className="error">{settings.error}</p>}
       {settings.data && (
         <div className="grid">
-          <RiskCard data={settings.data} onSaved={settings.setData} />
-          <CapitalCard data={settings.data} onSaved={settings.setData} />
           <AlertsCard data={settings.data} onSaved={settings.setData} />
           <FixedCard />
           <ContextCard data={settings.data} onSaved={settings.setData} />
@@ -49,81 +47,6 @@ export function Settings() {
       )}
       <FyersCard status={fyers.data} error={fyers.error} />
     </>
-  );
-}
-
-function RiskCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: SettingsOut) => void }) {
-  const confirm = useConfirm();
-  const toast = useToast();
-  const risk = data.config.risk as Num;
-  const [form, setForm] = useState<Num>(risk);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => setForm(risk), [risk]);
-  const capital = (data.config.capital as Num).initial_capital_inr;
-  const fields: [string, string, number, number, number][] = [
-    ["max_trades_per_day", "Trades per day (max 2)", 1, 2, 1],
-    ["slippage_gap_buffer_pct_of_stop", "Gap buffer, % of stop distance (min 20)", 20, 100, 5],
-  ];
-  const changed = fields.some(([k]) => form[k] !== risk[k]);
-
-  async function save() {
-    const diff = fields.filter(([k]) => form[k] !== risk[k]).map(([k, label]) => `${label}: ${risk[k]} → ${form[k]}`);
-    if (!(await confirm({ title: "Change risk limits?", details: diff, confirmLabel: "Save changes" }))) return;
-    try {
-      const values = Object.fromEntries(fields.map(([k]) => [k, form[k]]));
-      onSaved(await api<SettingsOut>("/settings/risk", { method: "PUT", body: { values, confirm: true } }));
-      toast("success", "Settings saved");
-      setError(null);
-    } catch (e) { setError(errorText(e)); toast("error", "Not saved", errorText(e)); }
-  }
-
-  return (
-    <section className="card">
-      <h2>Risk limits</h2>
-      <p className="muted small">Limits can be made stricter than the approved spec values, never looser.</p>
-      {fields.map(([k, label, min, max, step]) => (
-        <label key={k}>{label}
-          <input type="number" min={min} max={max} step={step} value={form[k]}
-                 onChange={(e) => setForm({ ...form, [k]: Number(e.target.value) })} />
-        </label>
-      ))}
-      <p className="muted small">
-        Always 1 lot per trade; no rupee loss cap per trade or per day. The lot must fit in the ₹{capital.toLocaleString("en-IN")} paper capital.
-        Target is a 2R reference; the stop trails behind crossed pivots.
-      </p>
-      {error && <p className="error">{error}</p>}
-      <button disabled={!changed} onClick={() => void save()}>Save risk limits</button>
-    </section>
-  );
-}
-
-function CapitalCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: SettingsOut) => void }) {
-  const confirm = useConfirm();
-  const toast = useToast();
-  const current = (data.config.capital as Num).initial_capital_inr;
-  const [value, setValue] = useState(current);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => setValue(current), [current]);
-
-  async function save() {
-    if (!(await confirm({ title: "Change paper capital?", message: "One lot must fit in the capital.",
-      details: [`Capital: ₹${current.toLocaleString("en-IN")} → ₹${value.toLocaleString("en-IN")}`], confirmLabel: "Save capital" }))) return;
-    try {
-      onSaved(await api<SettingsOut>("/settings/capital", { method: "PUT", body: { values: { initial_capital_inr: value }, confirm: true } }));
-      toast("success", "Settings saved");
-      setError(null);
-    } catch (e) { setError(errorText(e)); toast("error", "Not saved", errorText(e)); }
-  }
-
-  return (
-    <section className="card">
-      <h2>Capital</h2>
-      <label>Paper capital (₹)
-        <input type="number" min={10000} step={10000} value={value} onChange={(e) => setValue(Number(e.target.value))} />
-      </label>
-      {error && <p className="error">{error}</p>}
-      <button disabled={value === current} onClick={() => void save()}>Save capital</button>
-    </section>
   );
 }
 
@@ -174,7 +97,12 @@ function FixedCard() {
         <li>No naked option selling; credit spreads only, sized by strike width</li>
         <li>Long options sized by loss at the stop; a stop is required</li>
         <li>Unrealised P&amp;L and estimated charges count toward risk</li>
+        <li>One lot per trade</li>
       </ul>
+      <p className="muted small">
+        Capital, trades per day and the gap buffer are set for each strategy: in Strategies when you switch one on for paper trading
+        (its own paper account), and in Backtest for each run.
+      </p>
     </section>
   );
 }
@@ -372,7 +300,7 @@ function OptionsCard({ data, onSaved }: { data: SettingsOut; onSaved: (s: Settin
       <h2>Option selection</h2>
       <p className="muted small">
         Spec §10.3. Modes are tried in order; the first setup the risk engine allows is selected. The long-option stop is
-        the option repriced (Black-Scholes, bid-implied volatility) at the strategy's spot stop, plus the {String((data.config.risk as Num).slippage_gap_buffer_pct_of_stop)}% gap buffer.
+        the option repriced (Black-Scholes, bid-implied volatility) at the strategy's spot stop, plus the strategy account's gap buffer.
       </p>
       <div className="form-grid">
         <label className="check"><input type="checkbox" checked={modes.includes("BUY_OPTIONS")} onChange={() => toggleMode("BUY_OPTIONS")} /> Buy options (CE/PE)</label>

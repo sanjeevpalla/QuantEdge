@@ -1,6 +1,9 @@
 import { useState } from "react";
-import { api, ApiError } from "../lib/api";
-import type { BacktestDetail, BacktestGroupStats, BacktestSummary, BacktestTradeOut, StrategyCatalogue } from "../lib/api";
+import { accountsOf, api, ApiError, DEFAULT_ACCOUNT } from "../lib/api";
+import type {
+  BacktestDetail, BacktestGroupStats, BacktestSummary, BacktestTradeOut, SettingsOut, StrategyAccount, StrategyCatalogue,
+} from "../lib/api";
+import { AccountFields, accountProblem } from "../components/AccountDialog";
 import { useApi } from "../lib/useApi";
 import { Status } from "../components/Status";
 
@@ -28,8 +31,16 @@ function NewRun({ onCreated }: { onCreated: (id: string) => void }) {
   const [end, setEnd] = useState(yesterday());
   const [unds, setUnds] = useState<string[]>(["NIFTY", "BANKNIFTY"]);
   const [mode, setMode] = useState("OPTIONS");
-  const [capital, setCapital] = useState("");
   const [picked, setPicked] = useState<string[]>([]);
+  const settings = useApi<SettingsOut>("/settings");
+  const paper = accountsOf(settings.data);
+  const [accts, setAccts] = useState<Record<string, StrategyAccount>>({});
+  const all = catalogue.data?.strategies ?? [];
+  // None ticked = the strategies switched on for paper trading.
+  const runIds = picked.length ? picked : all.filter((s) => s.enabled).map((s) => s.strategy_id);
+  const acct = (sid: string) => accts[sid] ?? paper[sid] ?? DEFAULT_ACCOUNT;
+  const nameOf = (sid: string) => { const s = all.find((x) => x.strategy_id === sid); return s?.custom ? `${s.name} v${s.custom.version}` : s?.name ?? sid; };
+  const problem = runIds.map((sid) => { const p = accountProblem(acct(sid), sid); return p ? `${sid}: ${p}` : null; }).find(Boolean) ?? null;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -39,9 +50,11 @@ function NewRun({ onCreated }: { onCreated: (id: string) => void }) {
     e.preventDefault();
     setBusy(true);
     setError(null);
-    const body: Record<string, unknown> = { start_date: start, end_date: end, underlyings: unds, mode };
-    if (capital) body.capital_inr = capital;
-    if (picked.length) body.strategies = picked;
+    if (!runIds.length) { setBusy(false); setError("Tick at least one strategy (none is switched on for paper trading)."); return; }
+    const body: Record<string, unknown> = {
+      start_date: start, end_date: end, underlyings: unds, mode, strategies: runIds,
+      accounts: Object.fromEntries(runIds.map((sid) => [sid, acct(sid)])),
+    };
     try {
       const run = await api<BacktestSummary>("/backtests", { method: "POST", body });
       onCreated(run.id);
@@ -69,23 +82,33 @@ function NewRun({ onCreated }: { onCreated: (id: string) => void }) {
             <option value={SPOT}>Spot signal study</option>
           </select>
         </label>
-        {mode === "OPTIONS" && (
-          <label>Capital ₹ <input type="number" min={10000} step={10000} placeholder="Settings" value={capital}
-            onChange={(e) => setCapital(e.target.value)} style={{ width: "9rem" }} /></label>
-        )}
       </div>
       <p className="muted small">
-        Strategies (none ticked = those enabled in Settings):{" "}
+        Strategies (none ticked = those switched on for paper trading):{" "}
         {catalogue.data?.strategies.map((s) => (
           <label key={s.strategy_id} className="check" title={s.name} style={{ marginRight: ".6rem" }}>
             <input type="checkbox" checked={picked.includes(s.strategy_id)} onChange={() => setPicked(toggle(picked, s.strategy_id))} /> {s.custom ? `${s.name} v${s.custom.version}` : s.strategy_id}
           </label>
         ))}
       </p>
-      {mode === SPOT && <p className="muted small">Spot signal study — not an options P&amp;L backtest. Results are in index points.</p>}
-      {mode === "OPTIONS" && <p className="muted small">Every trade is one lot, which must fit in the capital given; at most the Settings trades per day. The first run over a new period downloads expired-contract candles from FYERS and can take a few minutes.</p>}
+      {runIds.length > 0 && (
+        <table className="bt-accounts">
+          <thead><tr><th>Capital and limits for each strategy</th><th /></tr></thead>
+          <tbody>
+            {runIds.map((sid) => (
+              <tr key={sid}>
+                <td><b>{nameOf(sid)}</b> <span className="muted small">{sid}{!accts[sid] && paper[sid] ? " · from its paper account" : ""}</span></td>
+                <td><AccountFields sid={sid} compact value={acct(sid)} onChange={(a) => setAccts({ ...accts, [sid]: a })} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {mode === SPOT && <p className="muted small">Spot signal study — not an options P&amp;L backtest. Results are in index points; only the trades a day apply.</p>}
+      {mode === "OPTIONS" && <p className="muted small">Each strategy runs in its own account: every trade is one lot, which must fit that strategy's capital, at most its trades a day. The first run over a new period downloads expired-contract candles from FYERS and can take a few minutes.</p>}
+      {problem && <p className="error">{problem}</p>}
       {error && <p className="error">{error}</p>}
-      <button disabled={busy || !start || unds.length === 0}>{busy ? "Queuing…" : "Run backtest"}</button>
+      <button disabled={busy || !start || unds.length === 0 || !!problem}>{busy ? "Queuing…" : "Run backtest"}</button>
     </form>
   );
 }
@@ -298,7 +321,7 @@ export function Backtests() {
                   {b.data?.partial && <div className="small warn-text">data only {b.data.data_from ? `${b.data.data_from} → ${b.data.data_to}` : "none"}</div>}</td>
                 <td>{b.underlyings?.join(", ")}</td>
                 <td className="small">{b.mode === SPOT ? "spot study" : "options"}</td>
-                <td>{b.mode === SPOT ? "—" : b.capital_inr ? money(b.capital_inr, "INR") : "Settings"}</td>
+                <td>{b.mode === SPOT ? "—" : b.capital_inr ? money(String(b.capital_inr), "INR") : "—"}</td>
                 <td><Status value={b.status.toLowerCase()} />{b.data?.partial && <> <Status value="partial" /></>}</td>
                 <td>{b.trades ?? "—"}</td>
                 <td>{b.net_pnl === null ? "—" : money(b.net_pnl, b.mode === SPOT ? "pts" : "INR")}</td>

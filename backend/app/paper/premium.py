@@ -215,7 +215,8 @@ def _open_position(db: Session, cyc: PremiumCycle, d: PremiumBreakout, side: str
     planned = _q2((fill - stop) * qty)
     capital = _q2(fill * qty)
     pos = PaperPosition(
-        trading_date=cyc.trading_date, cycle_id=cyc.id, underlying=cyc.underlying, strategy_ids=[cyc.strategy_id],
+        trading_date=cyc.trading_date, cycle_id=cyc.id, account=cyc.strategy_id, underlying=cyc.underlying,
+        strategy_ids=[cyc.strategy_id],
         direction="LONG" if side == "CE" else "SHORT", structure="LONG_" + side, mode="BUY_OPTIONS", status="OPEN",
         expiry=cyc.expiry, lots=lots, lot_size=lot, quantity=qty, legs=[leg], stop_premium=stop, target_premium=None,
         planned_risk=planned, capital=capital, opened_at=now, unrealized_pnl=0, flags=[],
@@ -234,7 +235,8 @@ def _open_position(db: Session, cyc: PremiumCycle, d: PremiumBreakout, side: str
     db.add(PaperFill(order_id=order.id, contract_key=sd["contract_key"], side="BUY", quantity=qty, price=fill,
                      bid=bid, ask=ask, quote_ts=now, slippage_ticks=config.options.entry_slippage_ticks, ts=now,
                      flags=[] if now.astimezone(IST).date() == cyc.trading_date else ["ENTRY_NEXT_SESSION"]))
-    row = db.get(DailyRiskState, cyc.trading_date)
+    row = db.get(DailyRiskState, (cyc.trading_date, cyc.strategy_id))  # the strategy's own account (v1.11)
+    row.opened_trades += 1
     row.open_risk = _q2(Decimal(row.open_risk) + planned)
     row.capital_in_use = _q2(Decimal(row.capital_in_use) + capital)
     A.queue(db, f"{pos.id}|ENTRY", A.PAPER_ENTRY, cyc.trading_date,
@@ -268,7 +270,7 @@ def manage_cycle(db: Session, cyc: PremiumCycle, fetch_quotes: QuoteFetcher | No
     if waiting and window == "OPEN" and live and active and fetch_quotes is not None:
         q = ltp_quotes(fetch_quotes, [sides[s]["symbol"] for s in waiting])
         trades = sum(1 for v in sides.values() if v.get("position_id"))
-        max_trades = d.policy.max_trades_per_day or config.risk.max_trades_per_day
+        max_trades = config.strategies.account(cyc.strategy_id).max_trades_per_day
         for s in waiting:
             sd = sides[s]
             ltp, bid, ask = q.get(sd["symbol"], (None, None, None))
@@ -280,7 +282,7 @@ def manage_cycle(db: Session, cyc: PremiumCycle, fetch_quotes: QuoteFetcher | No
             tick = Decimal(sd["tick"])
             fill = _q2(tick_up(ask + config.options.entry_slippage_ticks * tick, tick))
             stop = stop_for(d, fill, tick)
-            day = day_risk(db, cyc.trading_date, config)
+            day = day_risk(db, cyc.trading_date, config, cyc.strategy_id)
             lots, why = size(d, fill, stop, int(sd["lot_size"]), day.start_capital - day.capital_in_use)
             if why:
                 sides[s] |= {"state": DONE, "reason": why, "ltp_at_trigger": str(ltp), "ask_at_trigger": str(ask)}
@@ -317,7 +319,7 @@ def run(db: Session, fetch_chain: ChainFetcher | None, fetch_quotes: QuoteFetche
             if now < sel_dt or db.scalar(select(PremiumCycle.id).where(
                     PremiumCycle.strategy_id == row.id, PremiumCycle.trading_date == today)) is not None:
                 continue
-            day_risk(db, today, config)
+            day_risk(db, today, config, row.id)
             reason = None
             if not active:
                 reason = PAPER_INACTIVE

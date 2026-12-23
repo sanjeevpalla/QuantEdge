@@ -65,7 +65,8 @@ class Health:
 
 @dataclass(frozen=True)
 class DayRisk:
-    """One trading day's state across both indices: trade count, P&L and capital in use."""
+    """One strategy account's trading day across both indices (spec v1.11: every strategy has its own account):
+    trade count, P&L and capital in use."""
 
     trading_date: date
     start_capital: Decimal
@@ -77,6 +78,7 @@ class DayRisk:
     capital_in_use: Decimal = Decimal(0)
     locked: frozenset[str] = field(default_factory=frozenset)  # sticky for the day: TRADE_LIMIT
     manual_pause: bool = False
+    account: str = ""  # the strategy whose account this is (empty in pure tests and backtests)
 
     @property
     def daily_net_pnl(self) -> Decimal:

@@ -12,6 +12,7 @@
 
 | Version | Change |
 |---|---|
+| 1.11 | Owner decisions (2026-12-23): capital and risk limits leave Settings. Every strategy has its **own paper account** (§11.3): capital, trades per day and gap buffer, asked when it is switched on for paper trading and editable on Strategies; a backtest takes them for each strategy in the run. Each account keeps its own day rows, trade count and P&L carried forward; one strategy's losses never block another. Migration 0012 keys `daily_risk_state` by day and strategy and adds `paper_positions.account`. The premium-breakout policy no longer carries a trade limit. |
 | 1.10 | Strategy-builder versions (§9.5, migration 0011): an edit is saved as a new version, and every version is a strategy of its own (`C002`, `C002v2`, ...) that can be enabled and backtested by itself. |
 | 1.9 | Owner decisions (2026-12-23): holding period, daily trade limit and position size belong to each strategy (trade policy, §10.6); Settings only supply the defaults. New strategy-builder kind **option premium breakout** (§10.6), first instance the "BTST 9-20" strategy: contracts picked by premium at a fixed time, bought on a premium breakout, optionally held overnight. Backtest replay in §12.6, live paper trading in §13.2. Overnight paper positions are allowed for strategies whose policy says so (§5 square-off rule amended). Migration 0010 adds `premium_cycles` and lets a paper position belong to a cycle instead of an index signal. |
 | 1.8 | Owner decision (2026-12-20): the rupee loss caps are removed. No maximum loss per trade (was 0.5%) and no daily loss lock (was 1.0%, `DAILY_RISK_LOCKED` retired). Every trade is exactly one lot; it must still fit in available capital. The maximum of two trades per day stays. The target is always 2R from entry and spot stop (rulebook policy `FIXED_R`, no more `INSUFFICIENT_ROOM` rejection). It is a reference only: long options have no fixed target exit. They exit on a stop that trails behind the daily pivots and CPR after a 5-minute close beyond them, or at square-off (§10.5). Credit spreads are unchanged and close at square-off. §3, §3.1, §5.1, §10.4, §10.5, §11, §12.5, §13.1, §14.4 and §22 items 9 and 11 updated. Migration 0008 makes the cap columns of `risk_events` nullable. |
@@ -101,7 +102,7 @@ Build a web-based platform for research, backtesting and paper trading of NIFTY 
 *Revised in v1.8 (owner decision 2026-12-20). Up to v1.7, risk per trade was capped at 0.5% and daily loss at 1.0% of start-of-day capital (₹500 and ₹1,000 at ₹1,00,000), and size was the whole lots that fitted the cap. Both caps are gone.*
 
 - Every paper trade is exactly **one lot** (`risk.lots_per_trade`, fixed at 1). There is no rupee limit on the loss at the stop, and no daily loss lock.
-- `max_trades_per_day = 2`, across NIFTY and BANKNIFTY combined. Each opened position counts as one trade. No scale-ins or averaging down. A re-entry after a close counts as another trade.
+- `max_trades_per_day = 2` per strategy account (v1.11; before, across all strategies), across NIFTY and BANKNIFTY combined. Each opened position counts as one trade. A book strategy's account may lower it, never raise it; a strategy-builder strategy may set 1-10 (§11.3). No scale-ins or averaging down. A re-entry after a close counts as another trade.
 - The capital the lot needs (premium plus round-trip costs for a long option; full width for a credit spread) must fit in start-of-day capital less the capital already in use, or the trade is rejected (`CAPITAL_EXCEEDED`). Start-of-day capital is initial capital plus all earlier days' net P&L.
 
 Risk is still computed in INR for the whole position, with all legs, quantity, estimated charges, bid/ask spread and slippage. It is shown and stored with every setup and decision, but it no longer limits the trade.
@@ -593,7 +594,7 @@ Provide settings for: strategy mode (`BUY_OPTIONS`, `DEFINED_RISK_SELLING`, `BOT
 
 ### 10.6 Trade policy and option premium breakout strategies (v1.9)
 
-- **Trade policy.** Holding, daily trade limit and size are properties of a strategy, not global rules (owner decision 2026-12-23). `TradePolicy`: `holding` `INTRADAY` (closed at the policy's `square_off`, else Settings) or `OVERNIGHT` (held after the session, closed at `exit_next_day_at` on the next live session); `max_trades_per_day` (else Settings); `sizing` `FIXED_LOTS` (`lots`) or `RISK_BUDGET` (lots = rupee budget / (entry − stop) × lot size, rounded down, at most `lots`; fewer than one lot rejects with `RISK_BUDGET_TOO_SMALL`). The premium must fit the capital still free (`CAPITAL_EXCEEDED`). In this version the policy is carried by premium-breakout strategies; index-signal strategies keep the Settings values (one lot, two trades a day, 15:20 square-off).
+- **Trade policy.** Holding, daily trade limit and size are properties of a strategy, not global rules (owner decision 2026-12-23). `TradePolicy`: `holding` `INTRADAY` (closed at the policy's `square_off`, else Settings) or `OVERNIGHT` (held after the session, closed at `exit_next_day_at` on the next live session); `sizing` `FIXED_LOTS` (`lots`) or `RISK_BUDGET` (lots = rupee budget / (entry − stop) × lot size, rounded down, at most `lots`; fewer than one lot rejects with `RISK_BUDGET_TOO_SMALL`). The premium must fit the capital still free (`CAPITAL_EXCEEDED`). In this version the policy is carried by premium-breakout strategies; index-signal strategies keep one lot and the Settings 15:20 square-off. (v1.11) The daily trade limit and capital are the strategy account's (§11.3), not the policy's; a stored policy `max_trades_per_day` is ignored.
 - **Option premium breakout** (`kind: premium_breakout`, strategy builder). Settings of its own, defaults from the owner's "BTST 9-20 Option Buying Strategy" v1.0: index NIFTY (or BANKNIFTY, FINNIFTY, MIDCPNIFTY; contracts, lot and tick sizes from the FYERS symbol master); sides CE and PE, independent; at `selection_time` (09:20, a 5-minute close) each side takes the contract of the chosen expiry whose last traded price is inside [`premium_min`, `premium_max`] (₹50–75, inclusive) and nearest `premium_target` (₹62.50); ties go to the higher volume, then OI, then the lower strike. Expiry: the nearest listed expiry, skipping one that expires that day (`skip_expiry_day`), at least `min_days_to_expiry` away. The contract and its price are frozen. Entry when the premium reaches `entry_multiplier` (1.5) × the frozen price; an untriggered entry expires at `entry_until` (`SESSION`) or stays live into the next session until the exit time (`UNTIL_EXIT`, overnight only). Stop `stop_multiplier` (0.5) × the entry fill, never moved, no target. After `max_stops_per_day` (1) stops, counted across both sides (`STRATEGY`) or per side (`PER_SIDE`), waiting sides expire (`DAY_STOP_LIMIT`). Policy: overnight, exit 09:25 next trading day, 1 lot, 2 trades a day. Re-entry after a stop is not modelled. These trades have their own allowance: they do not count against the Settings trade limit of the index strategies.
 - **Selection completeness.** If the contracts available end on the out-of-the-money side at a price still above the target, a contract further out could be nearer the target: the side is not traded (`SELECTION_DATA_INCOMPLETE`), never guessed.
 
@@ -662,6 +663,14 @@ The engine (`app/risk/engine.py`) is pure: day state, limits, health and a setup
 Every decision is stored in `risk_events` with its reasons and the remaining budget; every setup in `option_setups` with legs, quotes, pricing inputs, per-lot risk, capital and charges; the day in `daily_risk_state`. Reason codes: `TRADE_LIMIT_REACHED`, `DAILY_RISK_LOCKED`, `MANUAL_PAUSE`, `FEED_UNHEALTHY`, `BROKER_SESSION_INVALID`, `INSTRUMENT_MASTER_STALE`, `MARKET_CLOSED`, `STRATEGY_NOT_ENABLED`, `SETUP_INVALID` (with the setup's own codes, such as `SPREAD_TOO_WIDE` or `STOP_INSIDE_SPREAD`), `RISK_OVER_TRADE_CAP`, `SPREAD_MAX_LOSS_OVER_CAP`, `RISK_OVER_DAILY_BUDGET`, `CAPITAL_EXCEEDED`, `BELOW_ONE_LOT`.
 
 Phase 4 stops at the decision. No paper order is placed and nothing counts as an opened trade until the paper engine (Phase 6) opens a position.
+
+### 11.5 Strategy accounts (v1.11, owner decisions 2026-12-23)
+
+- **Own account each.** Capital and risk limits are no longer Settings. Every strategy, book or strategy-builder (each version is its own strategy, §9.5), has its own paper account: `capital_inr` (₹10,000-₹10 crore, default ₹1,00,000), `max_trades_per_day` (default 2; at most 2 for S01-S15, the spec ceiling; 1-10 for strategy-builder strategies) and `gap_buffer_pct_of_stop` (20-100%, default 20). They are stored in Settings → `strategies.accounts` (versioned and audited like any setting) and kept when the strategy is switched off.
+- **When they are set.** Switching a strategy on for paper trading (Strategies) asks for its account; it can be edited later from the strategy's panel. A backtest takes an account for each strategy in the run, prefilled from its paper account. A strategy switched on without one gets the default.
+- **Books.** `daily_risk_state` has one row per trading day and strategy (migration 0012). An account's start-of-day capital is its `capital_inr` plus the net P&L of its own earlier days; its trade count, open risk, capital in use and locks are its own. One strategy reaching its trade limit or losing money never blocks another. Every paper position names its account (`paper_positions.account`). A signal that several strategies gave on one candle trades in its primary strategy's account. Pause and emergency stop still act on all accounts. Rows and positions from before v1.11 belong to the former single account, `SHARED`, kept as history.
+- **Backtests** replay each strategy in its own account in the same way (§12.6 for premium breakout); the report lists every account's capital, limits and end capital. Runs stored before v1.11 with one capital and trade limit apply them to every strategy of the run.
+- **Settings** keep the fixed rules (one lot per trade, a stop required, no naked selling, unrealised P&L and charges counted). Stored Settings versions from before v1.11 still load: their capital and limits become the account of every strategy that was enabled.
 
 ## 12. Backtesting engine
 
@@ -756,7 +765,7 @@ If historical options data is unavailable, allow a separate `UNDERLYING_SIGNAL_B
 - **Cycle.** One `premium_cycles` row per enabled strategy and trading day holds the strategy's settings as they were, the frozen contracts, their selection prices and triggers, and each side's state (`WAITING`, `OPEN`, `DONE` with a reason). The paper monitor (every 5 seconds) runs the cycles before managing positions; all state is in PostgreSQL, so a restart carries on.
 - **Live session.** Selection, entries and exits of these positions happen only while the market is in regular hours and the data feed is live (a holiday has no ticks); outside that, positions are held untouched.
 - **Selection** from the FYERS option chain (40 strikes each side) of the strategy's expiry, using each contract's last traded price, as §10.6. If the worker reaches the selection time more than 2 minutes late, the day is recorded `SELECTION_MISSED`: a later price is never used as the selection price. Paper trading paused or off at that time records `PAPER_INACTIVE`. The selection is alerted.
-- **Entry** when a frozen contract's last traded price (`/data/quotes`) reaches the trigger, filled at the ask plus `entry_slippage_ticks`; a quote with no ask does not fill. Polling every 5 seconds can miss a spike that reverses within the interval. The stop is the stop multiplier times that fill. The position belongs to the cycle (`paper_positions.cycle_id`; no signal, setup or risk event) and to the cycle's day; it adds to the day's open risk and capital in use but not to `opened_trades`.
+- **Entry** when a frozen contract's last traded price (`/data/quotes`) reaches the trigger, filled at the ask plus `entry_slippage_ticks`; a quote with no ask does not fill. Polling every 5 seconds can miss a spike that reverses within the interval. The stop is the stop multiplier times that fill. The position belongs to the cycle (`paper_positions.cycle_id`; no signal, setup or risk event) and to the cycle's day; it adds to the open risk, capital in use and `opened_trades` of the strategy's own account (v1.11; before, it had an allowance separate from the shared account).
 - **Exits.** Stop on the bid as §13.1. Intraday: at the policy's square-off. Overnight: not at 15:20 and not by restart recovery; closed at `exit_next_day_at` in the next live session (`TIME_EXIT`), at the bid. A gap below the stop fills at the bid then. Manual close and the emergency stop apply as for every position.
 
 ## 14. Alerts and dashboard
@@ -1121,20 +1130,15 @@ app:
   mode: PAPER
   live_order_execution_enabled: false
 
-capital:
-  initial_capital_inr: 100000
-
+# v1.11: no global capital section, and no editable risk limits: capital, trades per day and the gap buffer are
+# each strategy's own (strategies.accounts below). The risk section keeps the fixed rules.
 risk:
-  max_trades_per_day: 2
-  max_risk_per_trade_pct: 0.50
-  max_daily_loss_pct: 1.00
   include_unrealized_pnl: true
   include_estimated_charges: true
   allow_scale_in: false
   block_naked_option_selling: true
   long_option_risk_model: STOP_BASED        # risk = loss at option stop + costs + buffer
   require_option_stop: true
-  slippage_gap_buffer_pct_of_stop: 20       # user-approved default (§11.2)
   credit_spread_risk_model: WIDTH_BASED     # fixed in V1, see §22 item 9
   check_capital_deployed: true
 
@@ -1175,6 +1179,12 @@ alerts:
 execution:
   paper_trading_enabled: true
   live_orders_enabled: false
+
+strategies:                                  # v1.11: each strategy's own paper account (§11.5)
+  enabled: [S01, C002v2]
+  accounts:
+    S01:    {capital_inr: 100000, max_trades_per_day: 2, gap_buffer_pct_of_stop: 20}
+    C002v2: {capital_inr: 200000, max_trades_per_day: 2, gap_buffer_pct_of_stop: 20}
 ```
 
 This is an initial config shape. Validate and refine it with Pydantic; do not assume the example alone defines all runtime settings.

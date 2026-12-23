@@ -1,6 +1,10 @@
 import { type CSSProperties, type ReactNode, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { api, ApiError, type BacktestStats, type PremiumDefinition, type StrategyCatalogue, type StrategyInfo } from "../lib/api";
+import {
+  accountsOf, api, ApiError, DEFAULT_ACCOUNT, type BacktestStats, type PremiumDefinition, type SettingsOut, type StrategyAccount,
+  type StrategyCatalogue, type StrategyInfo,
+} from "../lib/api";
+import { AccountDialog, accountText } from "../components/AccountDialog";
 import { useApi } from "../lib/useApi";
 import { useConfirm, useToast } from "../components/Dialogs";
 import { FAMILIES, GUIDE, SHARED_EXIT, type Family, type Guide, type Sketch } from "../lib/strategyGuide";
@@ -196,9 +200,20 @@ function Performance({ s, cat }: { s: StrategyInfo; cat: StrategyCatalogue }) {
 
 type Tab = "overview" | "rules" | "performance";
 const TABS: [Tab, string][] = [["overview", "Overview"], ["rules", "Rules"], ["performance", "Performance"]];
-function DetailShell({ s, fam, meta, tab, setTab, onToggle, busy, actions, children }: {
+/** The strategy's own paper account (spec v1.11), with an edit button. */
+function AccountRow({ account, saved, onEdit, busy }: { account: StrategyAccount; saved: boolean; onEdit: () => void; busy: boolean }) {
+  return (
+    <div className="sg-account">
+      <b>Paper account</b>
+      <span className="muted">{saved ? accountText(account) : "set when you switch it on"}</span>
+      <button type="button" className="sg-act" onClick={onEdit} disabled={busy}>{saved ? "Edit" : "Set up"}</button>
+    </div>
+  );
+}
+
+function DetailShell({ s, fam, meta, tab, setTab, onToggle, busy, actions, account, children }: {
   s: StrategyInfo; fam: Fam; meta: string; tab: Tab; setTab: (t: Tab) => void; onToggle: () => void; busy: boolean;
-  actions?: ReactNode; children: ReactNode;
+  actions?: ReactNode; account?: ReactNode; children: ReactNode;
 }) {
   const info = FAMILY_INFO[fam];
   return (
@@ -218,6 +233,7 @@ function DetailShell({ s, fam, meta, tab, setTab, onToggle, busy, actions, child
           <span>{s.emits_signals ? "Enabled: emits paper signals" : "Disabled: replay and research only"}</span>
           {actions}
         </div>
+        {account}
         <div className="sg-tabs" role="tablist">
           {TABS.map(([t, label]) => (
             <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>{label}</button>
@@ -235,15 +251,16 @@ const premiumOf = (s: StrategyInfo): PremiumDefinition | null =>
 const holdingText = (p: PremiumDefinition) =>
   p.policy.holding === "OVERNIGHT" ? `overnight, out ${p.policy.exit_next_day_at.slice(0, 5)} next day` : `intraday${p.policy.square_off ? `, out ${p.policy.square_off.slice(0, 5)}` : ""}`;
 
-function CustomDetail({ s, cat, onToggle, busy, onDelete, tab, setTab }: {
+function CustomDetail({ s, cat, onToggle, busy, onDelete, tab, setTab, account }: {
   s: StrategyInfo; cat: StrategyCatalogue; onToggle: () => void; busy: boolean; onDelete: () => void; tab: Tab; setTab: (t: Tab) => void;
+  account: ReactNode;
 }) {
   const c = s.custom!;
   const w = c.window;
   const pd = premiumOf(s);
   return (
     <DetailShell s={s} fam="custom" meta={`${s.strategy_id} · saved ${s.approved_at}`} tab={tab} setTab={setTab}
-                 onToggle={onToggle} busy={busy}
+                 onToggle={onToggle} busy={busy} account={account}
                  actions={<span className="sg-actions">
                    <Link className="sg-act" to={`/strategies/${s.strategy_id}/edit`}>
                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-4-4L4 16v4z" /><path d="M13.5 6.5l4 4" /></svg>Edit
@@ -304,12 +321,13 @@ function CustomDetail({ s, cat, onToggle, busy, onDelete, tab, setTab }: {
   );
 }
 
-function Detail({ s, g, cat, onToggle, busy, tab, setTab }: {
+function Detail({ s, g, cat, onToggle, busy, tab, setTab, account }: {
   s: StrategyInfo; g: Guide; cat: StrategyCatalogue; onToggle: () => void; busy: boolean; tab: Tab; setTab: (t: Tab) => void;
+  account: ReactNode;
 }) {
   return (
     <DetailShell s={s} fam={g.family} meta={`rule v${s.version} · book p. ${s.source_pages}`} tab={tab} setTab={setTab}
-                 onToggle={onToggle} busy={busy}>
+                 onToggle={onToggle} busy={busy} account={account}>
       {tab === "overview" && (
         <>
           <div className="sg-sketch-wrap"><PatternSketch s={g.sketch} title={s.name} /></div>
@@ -367,6 +385,30 @@ export function Strategies() {
   const [error, setError] = useState<string | null>(null);
   const confirm = useConfirm();
   const toast = useToast();
+  const settings = useApi<SettingsOut>("/settings");
+  const accounts = accountsOf(settings.data);
+  const [ask, setAsk] = useState<{ s: StrategyInfo; enabling: boolean } | null>(null);
+
+  const label = (s: StrategyInfo) => `${s.name}${s.custom ? `, version ${s.custom.version}` : ""}`;
+
+  async function saveAccount(s: StrategyInfo, enabling: boolean, a: StrategyAccount) {
+    if (!cat.data) return;
+    const enabled = cat.data.strategies.filter((x) => x.enabled).map((x) => x.strategy_id);
+    const next = enabling ? [...enabled, s.strategy_id] : enabled;
+    setBusy(true);
+    try {
+      await api("/settings/strategies", { method: "PUT", body: { values: { enabled: next, accounts: { ...accounts, [s.strategy_id]: a } }, confirm: true } });
+      setError(null);
+      cat.reload();
+      settings.reload();
+      toast("success", enabling ? `${s.name} enabled for paper trading` : "Paper account saved", accountText(a));
+    } catch (e) { setError(errorText(e)); toast("error", "Could not save", errorText(e)); } finally { setBusy(false); }
+  }
+
+  const accountRow = (s: StrategyInfo) => (
+    <AccountRow account={accounts[s.strategy_id] ?? DEFAULT_ACCOUNT} saved={!!accounts[s.strategy_id]} busy={busy}
+                onEdit={() => setAsk({ s, enabling: false })} />
+  );
 
   const list = useMemo(() => (cat.data?.strategies ?? []).filter((s) => {
     const g = GUIDE[s.strategy_id];
@@ -379,12 +421,12 @@ export function Strategies() {
 
   async function toggle(s: StrategyInfo) {
     if (!cat.data) return;
-    const enabled = cat.data.strategies.filter((x) => x.enabled).map((x) => x.strategy_id);
-    const next = s.enabled ? enabled.filter((x) => x !== s.strategy_id) : [...enabled, s.strategy_id];
+    if (!s.enabled) { setAsk({ s, enabling: true }); return; }  // switching on asks for its paper account
+    const next = cat.data.strategies.filter((x) => x.enabled && x.strategy_id !== s.strategy_id).map((x) => x.strategy_id);
     const ok = await confirm({
-      title: `${s.enabled ? "Disable" : "Enable"} ${s.name}${s.custom ? `, version ${s.custom.version}` : ""}?`,
-      message: s.enabled ? "It stops emitting signals. It still runs in replays and backtests as research." : "It starts emitting paper signals from the next final 5-minute candle.",
-      confirmLabel: s.enabled ? "Disable" : "Enable", tone: s.enabled ? "warning" : "success",
+      title: `Disable ${label(s)}?`,
+      message: "It stops emitting signals. It still runs in replays and backtests as research. Its paper account and history are kept.",
+      confirmLabel: "Disable", tone: "warning",
     });
     if (!ok) return;
     setBusy(true);
@@ -392,7 +434,7 @@ export function Strategies() {
       await api("/settings/strategies", { method: "PUT", body: { values: { enabled: next }, confirm: true } });
       setError(null);
       cat.reload();
-      toast("success", `${s.name} ${s.enabled ? "disabled" : "enabled"}`);
+      toast("success", `${s.name} disabled`);
     } catch (e) { setError(errorText(e)); toast("error", "Could not change the strategy", errorText(e)); } finally { setBusy(false); }
   }
 
@@ -535,7 +577,7 @@ export function Strategies() {
                             <span className="sb-rules-h">{pd ? "Premium breakout" : `${s.direction === "LONG" ? "Buy" : "Sell"} when`}</span>
                             <ul>{cu.summary.slice(0, 3).map((x, i) => <li key={i}>{x}</li>)}</ul>
                             {cu.summary.length > 3 && <span className="muted small">+{cu.summary.length - 3} more</span>}
-                            <span className="sb-rules-stop">{pd ? `Size: ${pd.policy.sizing === "FIXED_LOTS" ? `${pd.policy.lots} lot${pd.policy.lots > 1 ? "s" : ""}` : `₹${pd.policy.risk_budget_inr?.toLocaleString("en-IN")} risk`} · ${pd.policy.max_trades_per_day ?? "Settings"} trades/day` : `Trade: ${cu.option_trade}`}</span>
+                            <span className="sb-rules-stop">{pd ? `Size: ${pd.policy.sizing === "FIXED_LOTS" ? `${pd.policy.lots} lot${pd.policy.lots > 1 ? "s" : ""}` : `₹${pd.policy.risk_budget_inr?.toLocaleString("en-IN")} risk`}${accounts[s.strategy_id] ? ` · ${accounts[s.strategy_id].max_trades_per_day} trades/day` : ""}` : `Trade: ${cu.option_trade}`}</span>
                           </div>
                         ) : <div className="sg-sketch-wrap"><PatternSketch s={g.sketch} title={s.name} /></div>}
                         <p className="sg-idea">{cu ? cu.description || "Your own strategy." : g.idea}</p>
@@ -563,11 +605,11 @@ export function Strategies() {
           <div className="sg-side-inner">
             <div className="sg-side-label"><span>Selected strategy</span>{selected && <em>{list.indexOf(selected) + 1} of {list.length}</em>}</div>
             {selected && d && selected.custom && (
-              <CustomDetail s={selected} cat={d} busy={busy} tab={tab} setTab={setTab}
+              <CustomDetail s={selected} cat={d} busy={busy} tab={tab} setTab={setTab} account={accountRow(selected)}
                             onToggle={() => void toggle(selected)} onDelete={() => void remove(selected)} />
             )}
             {selected && d && !selected.custom && GUIDE[selected.strategy_id] && (
-              <Detail s={selected} g={GUIDE[selected.strategy_id]} cat={d} busy={busy} tab={tab} setTab={setTab}
+              <Detail s={selected} g={GUIDE[selected.strategy_id]} cat={d} busy={busy} tab={tab} setTab={setTab} account={accountRow(selected)}
                       onToggle={() => void toggle(selected)} />
             )}
             {!selected && d && <div className="sg-empty">Select a strategy to see its details.</div>}
@@ -577,6 +619,16 @@ export function Strategies() {
       <p className="muted small sg-foot">
         Schematics are illustrations of each rule, not market data. Full rules: docs/STRATEGY_RULEBOOK.md §4.
       </p>
+      {ask && (
+        <AccountDialog sid={ask.s.strategy_id} name={label(ask.s)}
+                       title={ask.enabling ? `Paper trade ${ask.s.name}?` : "Paper account"}
+                       message={ask.enabling
+                         ? "It starts paper trading from the next final 5-minute candle, with this capital and these limits."
+                         : "Changes apply from the next trading day's start capital; today's trade limit and gap buffer change now."}
+                       confirmLabel={ask.enabling ? "Enable" : "Save account"}
+                       initial={accounts[ask.s.strategy_id] ?? DEFAULT_ACCOUNT}
+                       onClose={(a) => { const x = ask; setAsk(null); if (a) void saveAccount(x.s, x.enabling, a); }} />
+      )}
     </div>
   );
 }

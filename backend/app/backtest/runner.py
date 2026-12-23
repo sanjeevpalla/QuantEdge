@@ -38,7 +38,14 @@ from app.options.charges import SCHEDULES
 from app.options.service import setup_params
 from app.risk.engine import DayRisk, RiskLimits
 from app.risk.trailing import trail_levels
-from app.settings.schema import RETIRED_RISK_KEYS, SPEC_MAX_TRADES_PER_DAY, STRATEGY_IDS, is_strategy_id
+from app.settings.schema import (
+    DEFAULT_ACCOUNT,
+    RETIRED_RISK_KEYS,
+    STRATEGY_IDS,
+    StrategyAccount,
+    check_accounts,
+    is_strategy_id,
+)
 from app.settings.service import get_active
 from app.strategies.config import load_shared, load_strategy_configs
 from app.strategies.custom import PremiumStrategy, plan_for
@@ -48,8 +55,10 @@ from app.strategies.service import build_context
 
 
 class BacktestRequest(BaseModel):
-    """Spec §12.1 inputs. Capital may differ from Settings (it bounds premium and margin only: every trade is one
-    lot since spec v1.8); the trade count stays within the spec ceiling."""
+    """Spec §12.1 inputs. Every strategy is replayed in its own account (spec v1.11): `accounts` gives each
+    strategy's capital (it bounds premium and margin only: every trade is one lot since spec v1.8), daily trade
+    limit and gap buffer; a strategy without one gets the default account. Book strategies stay within the spec
+    trade ceiling."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -62,8 +71,7 @@ class BacktestRequest(BaseModel):
     mode: Literal["OPTIONS", "UNDERLYING_SIGNAL_BACKTEST"] = "OPTIONS"
     option_modes: list[Literal["BUY_OPTIONS", "DEFINED_RISK_SELLING"]] | None = None  # None = Settings
     strike_selection: Literal["ATM", "ITM1", "OTM1"] | None = None
-    capital_inr: int | None = Field(None, ge=10_000, le=100_000_000)
-    max_trades_per_day: int | None = Field(None, ge=1, le=SPEC_MAX_TRADES_PER_DAY)
+    accounts: dict[str, StrategyAccount] = Field(default_factory=dict)
     spread_pct: float = Field(1.0, ge=0, le=20)
     slippage_ticks: int = Field(1, ge=0, le=20)
     min_bar_volume: int = Field(1, ge=0)
@@ -75,6 +83,14 @@ class BacktestRequest(BaseModel):
         """Runs stored before spec v1.8 may carry the retired cap overrides; they no longer apply."""
         if isinstance(v, dict):
             v = {k: x for k, x in v.items() if k not in RETIRED_RISK_KEYS}
+            # Runs stored before v1.11 had one capital and trade limit for the whole run: every strategy's account.
+            legacy = {k: x for k, x in (("capital_inr", v.pop("capital_inr", None)),
+                                        ("max_trades_per_day", v.pop("max_trades_per_day", None))) if x is not None}
+            if legacy:
+                accounts = dict(v.get("accounts") or {})
+                for sid in v.get("strategies") or STRATEGY_IDS:
+                    accounts.setdefault(sid, legacy)
+                v["accounts"] = accounts
         return v
 
     @model_validator(mode="after")
@@ -86,7 +102,14 @@ class BacktestRequest(BaseModel):
         unknown = sorted(x for x in set(self.strategies) if not is_strategy_id(x))
         if unknown:
             raise ValueError(f"unknown strategies {unknown}")
+        check_accounts(self.accounts)
+        extra = sorted(set(self.accounts) - set(self.strategies))
+        if extra:
+            raise ValueError(f"accounts given for strategies not in the run: {extra}")
         return self
+
+    def account(self, sid: str) -> StrategyAccount:
+        return self.accounts.get(sid) or DEFAULT_ACCOUNT
 
 
 def versions(settings_version: int, strategies: dict | None = None) -> dict:
@@ -120,6 +143,10 @@ def _signal_in(und: str, s, strategies: dict | None = None) -> SignalIn:
         e.targets[0].price if e.targets else None,
         opts,
     )
+
+
+def _with_gap_buffer(p: SimParams, a: StrategyAccount) -> SimParams:
+    return replace(p, setup=replace(p.setup, gap_buffer_pct_of_stop=Decimal(a.gap_buffer_pct_of_stop)))
 
 
 def _sim_params(config, req: BacktestRequest) -> SimParams:
@@ -208,8 +235,7 @@ def execute(db: Session, run: BacktestRun, client: FyersHistoryClient | None, lo
     today = now_utc().astimezone(IST).date()
     p = _sim_params(config, req)
     strategies = build_strategies(db=db)
-    capital = Decimal(req.capital_inr or config.capital.initial_capital_inr)
-    max_trades = req.max_trades_per_day or config.risk.max_trades_per_day
+    capital = {sid: Decimal(req.account(sid).capital_inr) for sid in req.strategies}  # each strategy's own account
     spot_only = req.mode == "UNDERLYING_SIGNAL_BACKTEST"
     calendars = (
         {}
@@ -245,30 +271,40 @@ def execute(db: Session, run: BacktestRun, client: FyersHistoryClient | None, lo
             continue
         spot_cov["days_with_candles"] += 1
         traded_days.append(day)
+        by_account: dict[str, list[SignalIn]] = {}
+        for sig in sigs:  # a merged signal trades in its primary strategy's account, as live
+            by_account.setdefault(sig.strategy_ids[0], []).append(sig)
         if spot_only:
-            results += simulate_spot_day(day, sigs, spot, max_trades, p, levels)
+            for acct, group in sorted(by_account.items()):
+                results += simulate_spot_day(day, group, spot, req.account(acct).max_trades_per_day, p, levels)
             continue
         if not sigs:
             continue
         market = _prepare_market(db, client, day, today, sigs, spot, calendars, p, cov, sources)
         market.trail_levels = levels
-        risk = DayRisk(day, capital)
-        limits = RiskLimits(max_trades=max_trades, lots_per_trade=config.risk.lots_per_trade)
-        day_results, end = simulate_day(day, sigs, market, risk, limits, p)
+        day_results = []
+        for acct, group in sorted(by_account.items()):
+            a = req.account(acct)
+            risk = DayRisk(day, capital[acct], account=acct)
+            limits = RiskLimits(max_trades=a.max_trades_per_day, lots_per_trade=config.risk.lots_per_trade)
+            acct_results, end = simulate_day(day, group, market, risk, limits, _with_gap_buffer(p, a))
+            capital[acct] += end.realized_pnl - end.charges  # the account's next start-of-day capital
+            day_results += acct_results
         for r in day_results:
             for leg in r.payload.get("entries", []):
                 leg["reconciliation_id"] = sources.get(leg["contract_key"] + "@" + day.isoformat())
         results += day_results
-        capital = capital + end.realized_pnl - end.charges  # next day's start-of-day capital
         db.flush()
         log(f"{day}: {len(sigs)} signals, {sum(1 for r in day_results if r.outcome == 'TRADE')} trades")
     premium = {sid: strategies[sid].d for sid in req.strategies if isinstance(strategies.get(sid), PremiumStrategy)}
     if premium and not spot_only:
         gaps: dict[str, dict] = {}
         for sid, d in sorted(premium.items()):
-            results += btst.run_strategy(db, client, sid, d, req.start_date, req.end_date, today, p, max_trades,
-                                         Decimal(req.capital_inr or config.capital.initial_capital_inr), cov,
-                                         sources, log)
+            a = req.account(sid)
+            mine = btst.run_strategy(db, client, sid, d, req.start_date, req.end_date, today, _with_gap_buffer(p, a),
+                                     a.max_trades_per_day, Decimal(a.capital_inr), cov, sources, log)
+            capital[sid] += sum((r.net or 0 for r in mine if r.outcome == "TRADE"), Decimal(0))
+            results += mine
             if d.underlying not in gaps:
                 days_u = btst.trading_days(db, d.underlying, req.start_date, req.end_date + timedelta(days=10))
                 gaps[d.underlying] = btst.index_gaps(db, d.underlying, days_u)
@@ -280,7 +316,12 @@ def execute(db: Session, run: BacktestRun, client: FyersHistoryClient | None, lo
             else btst.report(results, gaps))
     metrics["strategy_rejections"] = dict(sorted(strategy_rejections.items(), key=lambda kv: -kv[1]))
     if not spot_only:
-        metrics["end_capital"] = str(capital)
+        metrics["accounts"] = {sid: {"capital_inr": req.account(sid).capital_inr, "end_capital": str(capital[sid]),
+                                     "max_trades_per_day": req.account(sid).max_trades_per_day,
+                                     "gap_buffer_pct_of_stop": req.account(sid).gap_buffer_pct_of_stop}
+                               for sid in req.strategies if sid in strategies}
+        metrics["end_capital"] = str(sum((Decimal(x["end_capital"]) for x in metrics["accounts"].values()),
+                                         Decimal(0)))
     run.metrics = metrics
     spot_cov |= {"weekdays_requested": len(requested),
                  "first_day": traded_days[0].isoformat() if traded_days else None,
@@ -363,8 +404,10 @@ def assumptions(req: BacktestRequest, p: SimParams, spot_only: bool) -> list[str
            "stop is moved for the following bars." if p.trailing else ""),
         f"Credit spreads have no stop and close at square-off ({p.square_off:%H:%M} IST).",
         "Charges from the dated schedule in force on each trade date (spec §10.4).",
-        "Risk engine identical to live: one lot per trade, no rupee loss cap (spec v1.8); premium or margin must fit "
-        "start-of-day capital, which carries the previous days' net P&L.",
+        "Risk engine identical to live: one lot per trade, no rupee loss cap (spec v1.8). Every strategy has its own "
+        "account (spec v1.11): its capital, daily trade limit and gap buffer as given for the run; premium or margin "
+        "must fit the account's start-of-day capital, which carries the account's previous days' net P&L. A signal "
+        "that several strategies gave on one candle trades in the first strategy's account.",
         "Option OI comes from the candle data; the live 'min day volume' filter is replaced by a per-bar volume "
         f"minimum of {p.min_bar_volume}.",
         "Train/validation/test segments are chronological 60/20/20 splits of the trading days; parameters were "

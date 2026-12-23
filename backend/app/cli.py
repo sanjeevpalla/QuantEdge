@@ -194,14 +194,14 @@ def cmd_option_setup(args: argparse.Namespace) -> None:
     from app.db.session import session_scope
     from app.options.service import (
         current_health,
-        day_risk,
         fetch_chain,
         fyers_fetcher,
         limits_for,
         setup_params,
     )
     from app.options.setups import build_credit_spread, build_long_option
-    from app.risk.engine import evaluate
+    from app.risk.engine import DayRisk, evaluate
+    from app.settings.schema import DEFAULT_ACCOUNT
     from app.settings.service import get_active
 
     now = now_utc()
@@ -211,7 +211,8 @@ def cmd_option_setup(args: argparse.Namespace) -> None:
         if fetcher is None:
             raise SystemExit("FYERS is not connected")
         p = setup_params(config)
-        day = day_risk(db, now.astimezone(IST).date(), config)
+        # A fresh default strategy account (spec v1.11): what the risk engine would say on an untouched day.
+        day = DayRisk(now.astimezone(IST).date(), Decimal(DEFAULT_ACCOUNT.capital_inr))
         limits = limits_for(day, config)
         health = current_health(db, now)
         for und in args.underlying:

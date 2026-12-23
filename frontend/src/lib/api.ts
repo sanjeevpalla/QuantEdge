@@ -113,7 +113,6 @@ export interface TradePolicy {
   holding: "INTRADAY" | "OVERNIGHT";
   square_off: string | null;
   exit_next_day_at: string;
-  max_trades_per_day: number | null;
   sizing: "FIXED_LOTS" | "RISK_BUDGET";
   lots: number;
   risk_budget_inr: number | null;
@@ -204,19 +203,28 @@ export interface SignalRow {
   selected_structure?: string | null;
 }
 
+/** One strategy's own paper account and limits (spec v1.11); also given per strategy for a backtest. */
+export interface StrategyAccount { capital_inr: number; max_trades_per_day: number; gap_buffer_pct_of_stop: number }
+export const DEFAULT_ACCOUNT: StrategyAccount = { capital_inr: 100_000, max_trades_per_day: 2, gap_buffer_pct_of_stop: 20 };
+/** Book strategies keep the spec's ceiling of 2 trades a day; your own strategies may take up to 10. */
+export const maxTradesFor = (sid: string) => (/^S\d{2}$/.test(sid) ? 2 : 10);
+export const accountsOf = (s: SettingsOut | null): Record<string, StrategyAccount> =>
+  ((s?.config.strategies as { accounts?: Record<string, StrategyAccount> } | undefined)?.accounts) ?? {};
+
+export interface RiskAccount {
+  strategy_id: string; enabled: boolean; state: string; capital_inr: number; gap_buffer_pct_of_stop: number;
+  start_capital: string; max_trades: number; opened_trades: number; daily_net_pnl: string; open_risk: string;
+  capital_in_use: string; locks: string[];
+}
+
 export interface RiskStatus {
   trading_date: string;
   state: string;
   data_guard_reasons: string[];
-  start_capital: string;
   lots_per_trade: number;
-  max_trades: number;
-  opened_trades: number;
-  daily_net_pnl: string;
-  open_risk: string;
-  capital_in_use: string;
-  locks: string[];
   manual_pause: boolean;
+  accounts: RiskAccount[];
+  total: { start_capital: string; daily_net_pnl: string; open_risk: string; capital_in_use: string; opened_trades: number };
   health: { feed_ok: boolean; broker_ok: boolean; master_ok: boolean; market_open: boolean };
 }
 
@@ -298,7 +306,7 @@ export interface PaperStatus { mode: "LIVE_PAPER" | "PAUSED" | "DISABLED"; activ
 export interface PaperLeg { contract_key: string; symbol: string; side: string; strike: string; option_type: string; entry: string; exit?: string }
 
 export interface PaperPositionOut {
-  id: string; trading_date: string; underlying: string; strategy_ids: string[]; direction: string; structure: string;
+  id: string; trading_date: string; underlying: string; strategy_ids: string[]; account: string; direction: string; structure: string;
   mode: string; status: "OPEN" | "CLOSED"; expiry: string; lots: number; quantity: number; legs: PaperLeg[];
   stop_premium: string | null; target_premium: string | null; planned_risk: string; capital: string;
   spot_stop?: string | null; trail?: { candle_close: string; spot_close: string; spot_stop: string; stop_premium: string }[];

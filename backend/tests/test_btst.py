@@ -207,7 +207,7 @@ def test_intraday_policy_squares_off_the_same_day():
 def test_trade_limit_and_risk_budget_sizing():
     ce = side("CE", 60, [bar(DAY, "09:20", 61, 91, 60, 90)], [bar(NEXT, "09:25", 99, 100, 98, 99)])
     pe = side("PE", 60, [bar(DAY, "09:30", 61, 91, 60, 90)], [bar(NEXT, "09:25", 99, 100, 98, 99)], strike="26000")
-    rs = cycle(defn(policy={"holding": "OVERNIGHT", "max_trades_per_day": 1}), {"CE": ce, "PE": pe}, max_trades=1)
+    rs = cycle(defn(policy={"holding": "OVERNIGHT"}), {"CE": ce, "PE": pe}, max_trades=1)  # the account's limit
     assert len(trades(rs)) == 1 and any(r.reasons == [B.TRADE_LIMIT_REACHED] for r in rs)
     # risk per lot = (90 - 45) x 65 = 2,925: a 6,000 budget buys 2 lots, capped by policy.lots = 5
     d = defn(sides=["CE"], policy={"holding": "OVERNIGHT", "sizing": "RISK_BUDGET", "risk_budget_inr": 6000,
@@ -255,3 +255,24 @@ def test_every_version_has_its_own_strategy_id():
     for bad in ("C002v1", "C002v0", "C002v02", "C02", "C002v123456", "S01"):
         assert split_id(bad) is None
     assert is_strategy_id("C002v3") and not is_strategy_id("C002v1") and len(version_id("C999", 99999)) == 10
+
+
+def test_backtest_takes_an_account_per_strategy():
+    from app.backtest.runner import BacktestRequest
+
+    r = BacktestRequest(start_date=DAY, end_date=DAY, strategies=["S01", "C002"],
+                        accounts={"C002": {"capital_inr": 300_000, "max_trades_per_day": 4}})
+    assert r.account("C002").capital_inr == 300_000 and r.account("S01").capital_inr == 100_000
+    for bad in ({"S01": {"max_trades_per_day": 3}}, {"S02": {}}):  # spec ceiling; a strategy not in the run
+        with pytest.raises(ValidationError):
+            BacktestRequest(start_date=DAY, end_date=DAY, strategies=["S01"], accounts=bad)
+    old = BacktestRequest.model_validate({"start_date": DAY, "end_date": DAY, "strategies": ["S01", "S04"],
+                                          "capital_inr": 200_000, "max_trades_per_day": 1})  # stored before v1.11
+    assert [(old.account(s).capital_inr, old.account(s).max_trades_per_day) for s in ("S01", "S04")] == [
+        (200_000, 1), (200_000, 1)]
+
+
+def test_a_stored_policy_trade_limit_is_ignored():
+    """Spec v1.11: the daily trade limit belongs to the strategy's account, not to its definition."""
+    d = parse_definition({"kind": "premium_breakout", "policy": {"holding": "OVERNIGHT", "max_trades_per_day": 2}})
+    assert not hasattr(d.policy, "max_trades_per_day") and d.policy.holding == "OVERNIGHT"

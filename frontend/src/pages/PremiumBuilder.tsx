@@ -18,7 +18,7 @@ export const PREMIUM_DEFAULT: PremiumDefinition = {
   stop_multiplier: "0.5",
   max_stops_per_day: 1,
   stop_scope: "STRATEGY",
-  policy: { holding: "OVERNIGHT", square_off: null, exit_next_day_at: "09:25", max_trades_per_day: 2, sizing: "FIXED_LOTS", lots: 1, risk_budget_inr: null },
+  policy: { holding: "OVERNIGHT", square_off: null, exit_next_day_at: "09:25", sizing: "FIXED_LOTS", lots: 1, risk_budget_inr: null },
 };
 
 const hhmm = (t: string | null | undefined) => (t ? t.slice(0, 5) : t ?? null);
@@ -28,10 +28,13 @@ const SELECTION_TIMES = Array.from({ length: (15 * 60 - (9 * 60 + 20)) / 5 + 1 }
 });
 
 function normalise(d: PremiumDefinition): PremiumDefinition {
+  // A trade limit stored before spec v1.11 is dropped: it is the strategy account's now.
+  const { max_trades_per_day: _old, ...policy } = (d.policy ?? {}) as TradePolicy & { max_trades_per_day?: unknown };
+  void _old;
   return {
     ...PREMIUM_DEFAULT, ...d,
     selection_time: hhmm(d.selection_time)!, entry_until: hhmm(d.entry_until)!,
-    policy: { ...PREMIUM_DEFAULT.policy, ...d.policy, square_off: hhmm(d.policy?.square_off), exit_next_day_at: hhmm(d.policy?.exit_next_day_at) ?? "09:25" },
+    policy: { ...PREMIUM_DEFAULT.policy, ...policy, square_off: hhmm(d.policy?.square_off), exit_next_day_at: hhmm(d.policy?.exit_next_day_at) ?? "09:25" },
   };
 }
 
@@ -56,7 +59,7 @@ function sentences(d: PremiumDefinition): string[] {
     ? `Held overnight, closed at ${p.exit_next_day_at} on the next trading day. No profit target.`
     : `Closed the same day at ${p.square_off ?? "the Settings square-off"}. No profit target.`;
   const size = p.sizing === "FIXED_LOTS" ? `${p.lots} lot${p.lots > 1 ? "s" : ""} per trade` : `Lots sized so the loss at the stop is at most ₹${(p.risk_budget_inr ?? 0).toLocaleString("en-IN")} (up to ${p.lots} lot${p.lots > 1 ? "s" : ""})`;
-  return [sel, entry, stop, exit, `${size}; at most ${p.max_trades_per_day ?? "the Settings number of"} trade${p.max_trades_per_day === 1 ? "" : "s"} a day.`];
+  return [sel, entry, stop, exit, `${size}. Capital and the daily trade limit are set for each run: when you backtest it or switch it on for paper trading.`];
 }
 
 /** What a save sends; also the snapshot that tells whether anything was edited. */
@@ -214,7 +217,7 @@ export function PremiumBuilder() {
             </section>
 
             <section className="card">
-              <h2>Holding, size and limits</h2>
+              <h2>Holding and size</h2>
               <div className="sb-row">
                 <div className="sb-field">
                   <span>Holding</span>
@@ -238,16 +241,10 @@ export function PremiumBuilder() {
                 {p.sizing === "RISK_BUDGET" && (
                   <label>Risk budget (₹) <input type="number" min={100} step={100} value={p.risk_budget_inr ?? ""} onChange={(e) => pol({ risk_budget_inr: Number(e.target.value) })} /></label>
                 )}
-                <label>Trades a day
-                  <select value={p.max_trades_per_day ?? 0} onChange={(e) => pol({ max_trades_per_day: Number(e.target.value) || null })}>
-                    <option value={0}>Settings limit</option>
-                    {[1, 2, 3, 4, 5, 6, 8, 10].map((n) => <option key={n} value={n}>{n}</option>)}
-                  </select>
-                </label>
               </div>
               <p className="muted small">
-                These trades have their own daily limit: they do not use up the trade limit of the other strategies. The premium must fit the paper
-                capital still free. An overnight stop is not guaranteed: a gap below it fills at the next bid.
+                Capital and the daily trade limit belong to the strategy's own paper account: you set them when you switch it on or run a
+                backtest. The premium must fit the account's capital still free. An overnight stop is not guaranteed: a gap below it fills at the next bid.
               </p>
             </section>
           </div>

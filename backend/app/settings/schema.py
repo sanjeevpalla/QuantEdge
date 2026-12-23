@@ -1,8 +1,13 @@
 """Validated application configuration (spec §21).
 
-Safety rule: the trade-count limit approved in the spec is a ceiling; settings may make it stricter, never looser.
-The paper-only and no-naked-selling switches cannot be changed at all. Spec v1.8 (owner decision 2026-12-20)
-removed the rupee loss caps per trade and per day: every trade is one lot.
+Safety rule: the trade-count limit approved in the spec is a ceiling for the book strategies; an account may make
+it stricter, never looser. The paper-only and no-naked-selling switches cannot be changed at all. Spec v1.8 (owner
+decision 2026-12-20) removed the rupee loss caps per trade and per day: every trade is one lot.
+
+Spec v1.11 (owner decision 2026-12-23): capital, the daily trade limit and the gap buffer are no longer global
+Settings. Each strategy has its own paper account (`strategies.accounts`), and a backtest takes them per strategy.
+Stored settings versions from before keep loading: their capital and limits become the account of every strategy
+that was enabled.
 """
 
 import re
@@ -12,6 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 SPEC_MAX_TRADES_PER_DAY = 2
 RETIRED_RISK_KEYS = ("max_risk_per_trade_pct", "max_daily_loss_pct")  # spec v1.8; dropped from stored versions
+ACCOUNT_RISK_KEYS = ("max_trades_per_day", "slippage_gap_buffer_pct_of_stop")  # spec v1.11: per strategy now
+MAX_ACCOUNT_TRADES_PER_DAY = 10  # strategy-builder strategies; the book strategies keep the spec ceiling
 SPEC_MIN_GAP_BUFFER_PCT = 20
 
 
@@ -25,12 +32,31 @@ class AppSection(_Strict):
     live_order_execution_enabled: Literal[False] = False
 
 
-class CapitalSection(_Strict):
-    initial_capital_inr: int = Field(100_000, ge=10_000, le=100_000_000)
+class StrategyAccount(_Strict):
+    """One strategy's own paper account and limits (spec v1.11). Also the per-strategy inputs of a backtest."""
+
+    capital_inr: int = Field(100_000, ge=10_000, le=100_000_000)
+    max_trades_per_day: int = Field(SPEC_MAX_TRADES_PER_DAY, ge=1, le=MAX_ACCOUNT_TRADES_PER_DAY)
+    gap_buffer_pct_of_stop: int = Field(SPEC_MIN_GAP_BUFFER_PCT, ge=SPEC_MIN_GAP_BUFFER_PCT, le=100)
+
+
+DEFAULT_ACCOUNT = StrategyAccount()
+
+
+def check_accounts(accounts: dict[str, StrategyAccount]) -> None:
+    """Ids must be known; the book strategies (S01-S15) stay within the spec's trade ceiling."""
+    unknown = sorted(x for x in accounts if not is_strategy_id(x))
+    if unknown:
+        raise ValueError(f"unknown strategy ids: {unknown}")
+    over = sorted(k for k, a in accounts.items()
+                  if k in STRATEGY_IDS and a.max_trades_per_day > SPEC_MAX_TRADES_PER_DAY)
+    if over:
+        raise ValueError(f"book strategies allow at most {SPEC_MAX_TRADES_PER_DAY} trades a day: {over}")
 
 
 class RiskSection(_Strict):
-    max_trades_per_day: int = Field(SPEC_MAX_TRADES_PER_DAY, ge=1, le=SPEC_MAX_TRADES_PER_DAY)
+    """Fixed rules shared by every strategy. The limits that can be set live in each strategy's account."""
+
     lots_per_trade: Literal[1] = 1  # spec v1.8: always one lot, no rupee loss cap
     include_unrealized_pnl: Literal[True] = True
     include_estimated_charges: Literal[True] = True
@@ -38,7 +64,6 @@ class RiskSection(_Strict):
     block_naked_option_selling: Literal[True] = True
     long_option_risk_model: Literal["STOP_BASED"] = "STOP_BASED"
     require_option_stop: Literal[True] = True
-    slippage_gap_buffer_pct_of_stop: int = Field(SPEC_MIN_GAP_BUFFER_PCT, ge=SPEC_MIN_GAP_BUFFER_PCT, le=100)
     credit_spread_risk_model: Literal["WIDTH_BASED"] = "WIDTH_BASED"
     check_capital_deployed: Literal[True] = True
 
@@ -46,7 +71,7 @@ class RiskSection(_Strict):
     @classmethod
     def _drop_retired(cls, v):
         if isinstance(v, dict):
-            v = {k: x for k, x in v.items() if k not in RETIRED_RISK_KEYS}
+            v = {k: x for k, x in v.items() if k not in RETIRED_RISK_KEYS + ACCOUNT_RISK_KEYS}
         return v
 
 
@@ -185,6 +210,7 @@ class StrategiesSection(_Strict):
     here and its rulebook status is READY; everything else runs only in research replays."""
 
     enabled: list[str] = Field(default_factory=list)
+    accounts: dict[str, StrategyAccount] = Field(default_factory=dict)  # kept when a strategy is switched off
 
     @field_validator("enabled")
     @classmethod
@@ -194,10 +220,20 @@ class StrategiesSection(_Strict):
             raise ValueError(f"unknown strategy ids: {unknown}")
         return sorted(set(v))
 
+    @model_validator(mode="after")
+    def _accounts(self) -> "StrategiesSection":
+        check_accounts(self.accounts)
+        for sid in self.enabled:  # an enabled strategy always has an account; the default when none was given
+            self.accounts.setdefault(sid, DEFAULT_ACCOUNT.model_copy())
+        self.accounts = dict(sorted(self.accounts.items()))
+        return self
+
+    def account(self, sid: str) -> StrategyAccount:
+        return self.accounts.get(sid) or DEFAULT_ACCOUNT
+
 
 class AppConfig(_Strict):
     app: AppSection = Field(default_factory=AppSection)
-    capital: CapitalSection = Field(default_factory=CapitalSection)
     risk: RiskSection = Field(default_factory=RiskSection)
     market: MarketSection = Field(default_factory=MarketSection)
     options: OptionsSection = Field(default_factory=OptionsSection)
@@ -207,6 +243,26 @@ class AppConfig(_Strict):
     context: ContextSection = Field(default_factory=ContextSection)
     strategies: StrategiesSection = Field(default_factory=StrategiesSection)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_capital_and_limits(cls, v):
+        """Versions stored before v1.11: global capital and limits become every enabled strategy's account."""
+        if not isinstance(v, dict) or ("capital" not in v and not set(ACCOUNT_RISK_KEYS) & set(v.get("risk") or {})):
+            return v
+        v = dict(v)
+        cap = (v.pop("capital", None) or {}).get("initial_capital_inr")
+        risk = v.get("risk") or {}
+        legacy = {k: x for k, x in (("capital_inr", cap), ("max_trades_per_day", risk.get("max_trades_per_day")),
+                                    ("gap_buffer_pct_of_stop", risk.get("slippage_gap_buffer_pct_of_stop")))
+                  if x is not None}
+        st = dict(v.get("strategies") or {})
+        accounts = dict(st.get("accounts") or {})
+        for sid in st.get("enabled") or []:
+            accounts.setdefault(sid, legacy)
+        st["accounts"] = accounts
+        v["strategies"] = st
+        return v
 
-EDITABLE_SECTIONS = {"capital", "risk", "market", "options", "alerts", "execution", "data", "context", "strategies"}
-CONFIRM_REQUIRED = {"capital", "risk", "options", "context", "strategies"}  # spec §14.3: risk and rules
+
+EDITABLE_SECTIONS = {"market", "options", "alerts", "execution", "data", "context", "strategies"}
+CONFIRM_REQUIRED = {"options", "context", "strategies"}  # spec §14.3: risk and rules
