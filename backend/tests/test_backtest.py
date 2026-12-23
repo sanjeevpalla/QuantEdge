@@ -235,6 +235,34 @@ def test_metrics_summary_drawdown_and_rejections():
     assert set(m["splits"]) == {"train", "validation", "test"}
 
 
+def test_metrics_spec_12_2_extras():
+    """v1.15: wins and losses, gross profit and loss, streaks, best trade, return and utilisation on the starting
+    capital, holding time and results by instrument."""
+    days = [DAY + timedelta(days=i) for i in range(4)]
+    res = [_trade(20, days[0], "a"), _trade(30, days[1], "b"), _trade(-10, days[2], "c"), _trade(5, days[3], "d")]
+    for t in res:
+        t.exit_ts = t.entry_ts + timedelta(minutes=30)
+    m = compute(res, days, spot_only=True)
+    o = m["overall"]
+    assert (o["wins"], o["losses"], o["gross_profit"], o["gross_loss"]) == (3, 1, "55.00", "-10.00")
+    assert m["max_consecutive_wins"] == 2 and m["best_trade"] == "30.00" and m["avg_holding_minutes"] == 30.0
+    assert m["trading_days"] == 4 and m["days_traded"] == 4 and "return_pct" not in m  # spot: no capital
+    assert m["by"]["instrument"]["NIFTY SPOT"]["trades"] == 4
+
+
+def test_backtest_config_validates():
+    from app.settings.schema import BacktestConfig, StrategiesSection
+
+    assert BacktestConfig().mode == "OPTIONS" and BacktestConfig().account is None
+    with pytest.raises(ValueError):
+        BacktestConfig(start_date=date(2026, 2, 1), end_date=date(2026, 1, 1))
+    with pytest.raises(ValueError):
+        StrategiesSection(backtests={"X99": {}})
+    with pytest.raises(ValueError):  # a book strategy keeps the spec trade ceiling in its backtest account too
+        StrategiesSection(backtests={"S01": {"account": {"max_trades_per_day": 5}}})
+    assert StrategiesSection(backtests={"C001": {"underlyings": ["NIFTY"]}}).backtests["C001"].underlyings == ["NIFTY"]
+
+
 def test_split_days_are_chronological():
     days = [DAY + timedelta(days=i) for i in range(10)]
     s = split_days(days)

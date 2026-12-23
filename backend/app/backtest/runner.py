@@ -323,7 +323,9 @@ def execute(db: Session, run: BacktestRun, client: FyersHistoryClient | None, lo
             capital[sid] += sum((r.net or 0 for r in mine if r.outcome == "TRADE"), Decimal(0))
             results += mine
         traded_days = sorted(set(traded_days) | {r.signal.entry_ts.astimezone(IST).date() for r in results})
-    metrics = compute(results, traded_days, spot_only, split_days(traded_days))
+    metrics = compute(results, traded_days, spot_only, split_days(traded_days),
+                      None if spot_only else sum((Decimal(req.account(s).capital_inr) for s in req.strategies),
+                                                 Decimal(0)))
     if premium:
         metrics["premium_breakout"] = (
             {"skipped": "premium-breakout strategies need an options backtest"} if spot_only

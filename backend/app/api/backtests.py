@@ -12,7 +12,7 @@ from app.api.deps import current_owner, get_db
 from app.backtest.runner import BacktestRequest, data_span
 from app.core.clock import IST
 from app.db.models import AuditLog, BacktestRun, BacktestTrade
-from app.settings.schema import STRATEGY_IDS
+from app.settings.schema import STRATEGY_IDS, BacktestConfig, is_strategy_id
 
 router = APIRouter(prefix="/api/v1/backtests", tags=["backtests"])
 
@@ -35,6 +35,8 @@ def _run_summary(r: BacktestRun) -> dict:
             "underlyings": r.params.get("underlyings"), "capital_inr": _capital(r.params),
             "strategies": r.params.get("strategies"),
             "trades": o.get("trades"), "net_pnl": o.get("net_pnl"), "error": r.error,
+            "return_pct": (r.metrics or {}).get("return_pct"), "win_rate_pct": o.get("win_rate_pct"),
+            "profit_factor": o.get("profit_factor"), "max_drawdown": (r.metrics or {}).get("max_drawdown"),
             "finished_at": r.finished_at.isoformat() if r.finished_at else None,
             "data": span if r.status == "DONE" else None}
 
@@ -73,11 +75,43 @@ def create(body: dict, db: Session = Depends(get_db), owner: str = Depends(curre
     return _run_summary(run)
 
 
+@router.get("/configs")
+def configs(db: Session = Depends(get_db), _: str = Depends(current_owner)) -> dict:
+    """Each strategy's saved backtest inputs (spec §12.1, v1.15); a strategy without one uses the defaults."""
+    from app.settings.service import get_active
+
+    _, config = get_active(db)
+    return {"configs": config.strategies.model_dump(mode="json")["backtests"],
+            "default": BacktestConfig().model_dump(mode="json")}
+
+
+@router.put("/configs/{sid}")
+def save_config(sid: str, body: dict, db: Session = Depends(get_db), owner: str = Depends(current_owner)) -> dict:
+    """Store one strategy's backtest inputs (a new settings version; the others are kept)."""
+    from app.settings.service import get_active, update_section
+
+    if not is_strategy_id(sid):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown strategy")
+    try:
+        cfg = BacktestConfig.model_validate(body)
+        _, config = get_active(db)
+        current = config.strategies.model_dump(mode="json")["backtests"]
+        _, new = update_section(db, "strategies", {"backtests": current | {sid: cfg.model_dump(mode="json")}},
+                                owner)
+    except ValidationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            [{"loc": e["loc"], "msg": e["msg"]} for e in exc.errors()]) from None
+    return new.strategies.model_dump(mode="json")["backtests"][sid]
+
+
 @router.get("")
-def list_runs(limit: int = Query(50, ge=1, le=200), db: Session = Depends(get_db),
+def list_runs(limit: int = Query(50, ge=1, le=200), strategy: str | None = None, db: Session = Depends(get_db),
               _: str = Depends(current_owner)) -> dict:
-    rows = db.scalars(select(BacktestRun).order_by(BacktestRun.created_at.desc()).limit(limit)).all()
-    return {"backtests": [_run_summary(r) for r in rows]}
+    """Newest first; with `strategy`, only the runs that included it."""
+    q = select(BacktestRun).order_by(BacktestRun.created_at.desc()).limit(limit)
+    if strategy:
+        q = q.where(BacktestRun.params["strategies"].contains([strategy]))
+    return {"backtests": [_run_summary(r) for r in db.scalars(q).all()]}
 
 
 @router.get("/{run_id}")

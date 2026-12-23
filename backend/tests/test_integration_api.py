@@ -861,6 +861,33 @@ def test_backtest_switch_is_separate_from_paper_trading(client):
                       headers=h).status_code == 200
 
 
+def test_backtest_configs_are_per_strategy(client):
+    """v1.15: each strategy keeps its own backtest inputs; saving one keeps the others, and runs can be listed
+    per strategy."""
+    h = {"X-CSRF-Token": _login(client)}
+    a = client.put("/api/v1/backtests/configs/S01", json={"start_date": "2026-11-02", "end_date": "2026-11-27",
+                                                          "underlyings": ["NIFTY"]}, headers=h)
+    assert a.status_code == 200, a.text
+    b = client.put("/api/v1/backtests/configs/S03", json={"mode": "UNDERLYING_SIGNAL_BACKTEST",
+                                                          "account": {"capital_inr": 200000}}, headers=h)
+    assert b.status_code == 200, b.text
+    cfg = client.get("/api/v1/backtests/configs").json()
+    assert cfg["configs"]["S01"]["underlyings"] == ["NIFTY"]
+    assert cfg["configs"]["S03"]["account"]["capital_inr"] == 200000
+    assert cfg["default"]["mode"] == "OPTIONS"
+    assert client.put("/api/v1/backtests/configs/S01", json={"start_date": "2026-11-27", "end_date": "2026-11-02"},
+                      headers=h).status_code == 422
+    assert client.put("/api/v1/backtests/configs/X99", json={}, headers=h).status_code == 404
+    run = client.post("/api/v1/backtests", json={"start_date": "2026-11-02", "end_date": "2026-11-06",
+                                                 "strategies": ["S03"], "mode": "UNDERLYING_SIGNAL_BACKTEST"},
+                      headers=h)
+    assert run.status_code == 202, run.text
+    mine = client.get("/api/v1/backtests?strategy=S03").json()["backtests"]
+    assert run.json()["id"] in {r["id"] for r in mine}
+    assert all("S03" in r["strategies"] for r in mine)
+    assert run.json()["id"] not in {r["id"] for r in client.get("/api/v1/backtests?strategy=S09").json()["backtests"]}
+
+
 def test_lockout_after_repeated_failures(client):
     for _ in range(5):
         client.post("/api/v1/auth/login", json={"username": "owner", "password": "wrong-password-x"})

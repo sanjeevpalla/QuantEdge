@@ -11,6 +11,7 @@ that was enabled.
 """
 
 import re
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -205,6 +206,27 @@ def is_strategy_id(x: str) -> bool:
     return x in STRATEGY_IDS or bool(CUSTOM_ID.match(x))
 
 
+class BacktestConfig(_Strict):
+    """One strategy's own backtest inputs (spec §12.1, v1.15), kept between runs. `account` None = the strategy's
+    paper account. Option strategies pick their own index, so `underlyings` applies to index strategies only."""
+
+    start_date: date | None = None
+    end_date: date | None = None
+    underlyings: list[Literal["NIFTY", "BANKNIFTY"]] = Field(default_factory=lambda: ["NIFTY", "BANKNIFTY"],
+                                                             min_length=1)
+    mode: Literal["OPTIONS", "UNDERLYING_SIGNAL_BACKTEST"] = "OPTIONS"
+    trigger_model: Literal["OPTION_PREMIUM", "UNDERLYING_TOUCH", "UNDERLYING_CLOSE"] = "OPTION_PREMIUM"
+    spread_pct: float = Field(1.0, ge=0, le=20)
+    slippage_ticks: int = Field(1, ge=0, le=20)
+    account: StrategyAccount | None = None
+
+    @model_validator(mode="after")
+    def _dates(self) -> "BacktestConfig":
+        if self.start_date and self.end_date and self.end_date < self.start_date:
+            raise ValueError("end_date is before start_date")
+        return self
+
+
 class StrategiesSection(_Strict):
     """Per-strategy feature flags (spec §19 Phase 3). A strategy paper trades (emits production signals) only when
     it is listed in `enabled` and its rulebook status is READY. Backtest (v1.14, owner request 2026-12-24): every
@@ -213,6 +235,7 @@ class StrategiesSection(_Strict):
     enabled: list[str] = Field(default_factory=list)  # on for paper trading
     backtest_disabled: list[str] = Field(default_factory=list)  # off for backtest
     accounts: dict[str, StrategyAccount] = Field(default_factory=dict)  # kept when a strategy is switched off
+    backtests: dict[str, BacktestConfig] = Field(default_factory=dict)  # each strategy's own backtest inputs
 
     def backtest_on(self, sid: str) -> bool:
         return sid not in self.backtest_disabled
@@ -228,6 +251,11 @@ class StrategiesSection(_Strict):
     @model_validator(mode="after")
     def _accounts(self) -> "StrategiesSection":
         check_accounts(self.accounts)
+        check_accounts({k: v.account for k, v in self.backtests.items() if v.account})
+        unknown = sorted(x for x in self.backtests if not is_strategy_id(x))
+        if unknown:
+            raise ValueError(f"unknown strategy ids: {unknown}")
+        self.backtests = dict(sorted(self.backtests.items()))
         for sid in self.enabled:  # an enabled strategy always has an account; the default when none was given
             self.accounts.setdefault(sid, DEFAULT_ACCOUNT.model_copy())
         self.accounts = dict(sorted(self.accounts.items()))

@@ -22,7 +22,11 @@ def _summary(trades: list[TradeResult]) -> dict:
     gross_win, gross_loss = sum(wins, D0), -sum(losses, D0)
     return {
         "trades": len(trades),
+        "wins": len(wins),
+        "losses": len(losses),
         "net_pnl": _s(sum(pnl, D0)),
+        "gross_profit": _s(gross_win),
+        "gross_loss": _s(-gross_loss),
         "win_rate_pct": _s(Decimal(len(wins)) / len(pnl) * 100) if pnl else None,
         "avg_win": _s(gross_win / len(wins)) if wins else None,
         "avg_loss": _s(-gross_loss / len(losses)) if losses else None,
@@ -54,10 +58,10 @@ def _drawdown(daily: list[tuple[date, Decimal]]) -> dict:
     }
 
 
-def _max_consecutive_losses(trades: list[TradeResult]) -> int:
+def _max_consecutive_losses(trades: list[TradeResult], losing: bool = True) -> int:
     best = cur = 0
     for t in trades:
-        if t.net is not None and t.net <= 0:
+        if t.net is not None and (t.net <= 0) == losing:
             cur += 1
             best = max(best, cur)
         else:
@@ -65,8 +69,24 @@ def _max_consecutive_losses(trades: list[TradeResult]) -> int:
     return best
 
 
+def _instrument(t: TradeResult) -> str:
+    """The traded instrument kind: the index and the option type (or the structure of a spread)."""
+    ot = t.payload.get("option_type")
+    if not ot:
+        st = (t.structure or "").upper()
+        ot = "CE" if "CALL" in st else "PE" if "PUT" in st else (t.structure or "?")
+    return f"{t.signal.underlying} {ot}"
+
+
+def _holding_minutes(t: TradeResult) -> float | None:
+    if t.entry_ts is None or t.exit_ts is None:
+        return None
+    return (t.exit_ts - t.entry_ts).total_seconds() / 60
+
+
 def compute(
-    results: list[TradeResult], days: list[date], spot_only: bool, splits: dict[str, tuple[date, date]] | None = None
+    results: list[TradeResult], days: list[date], spot_only: bool, splits: dict[str, tuple[date, date]] | None = None,
+    start_capital: Decimal | None = None,
 ) -> dict:
     trades = sorted([r for r in results if r.outcome == "TRADE"], key=lambda t: (t.entry_ts, t.signal.key))
     rejected = [r for r in results if r.outcome == "REJECTED"]
@@ -102,15 +122,32 @@ def compute(
             "count": len(overruns),
             "worst_inr": _s(max((t.overrun for t in overruns), default=D0)),
             "average_inr": _s(sum((t.overrun for t in overruns), D0) / len(overruns)) if overruns else None,
-            "worst_r": str(max((t.overrun / t.planned_risk for t in overruns), default=D0).quantize(Decimal("0.001"))),
+            "worst_r": str(max((t.overrun / t.planned_risk for t in overruns if t.planned_risk), default=D0)
+                           .quantize(Decimal("0.001"))),
+            "average_r": str((sum((t.overrun / t.planned_risk for t in overruns if t.planned_risk), D0)
+                              / len(overruns)).quantize(Decimal("0.001"))) if overruns else None,
             "trades": [{"key": t.signal.key, "planned": _s(t.planned_risk), "realised": _s(-t.net)} for t in overruns],
         }
-        out["capital"] = {
-            "peak_capital_deployed": _s(max((t.capital for t in trades), default=D0)),
-            "average_capital_deployed": _s(sum((t.capital for t in trades), D0) / len(trades)) if trades else None,
+        used = [t.capital for t in trades if t.capital is not None]
+        peak = max(used, default=D0)
+        out["capital"] = {  # premium paid, or margin blocked for sold legs (spec §12.2 capital utilization)
+            "peak_capital_deployed": _s(peak),
+            "average_capital_deployed": _s(sum(used, D0) / len(used)) if used else None,
+            "starting_capital": _s(start_capital) if start_capital else None,
+            "peak_utilization_pct": _s(peak / start_capital * 100) if start_capital else None,
+            "average_utilization_pct": _s(sum(used, D0) / len(used) / start_capital * 100)
+            if start_capital and used else None,
         }
+        if start_capital:
+            out["return_pct"] = _s(sum((t.net for t in trades), D0) / start_capital * 100)
     out["largest_loss"] = _s(min((t.net for t in trades), default=D0))
+    out["best_trade"] = _s(max((t.net for t in trades), default=D0))
     out["max_consecutive_losses"] = _max_consecutive_losses(trades)
+    out["max_consecutive_wins"] = _max_consecutive_losses(trades, losing=False)
+    held = [m for m in (_holding_minutes(t) for t in trades) if m is not None]
+    out["avg_holding_minutes"] = round(sum(held) / len(held), 1) if held else None
+    out["trading_days"] = len(days)
+    out["days_traded"] = len({t.entry_ts.astimezone(IST).date() for t in trades})
     out.update(_drawdown(daily))
     out["equity_curve"] = []
     running = D0
@@ -132,6 +169,7 @@ def compute(
         "month": group(lambda t: t.entry_ts.astimezone(IST).strftime("%Y-%m")),
         "weekday": group(lambda t: t.entry_ts.astimezone(IST).strftime("%a")),
         "hour": group(lambda t: t.entry_ts.astimezone(IST).strftime("%H:00")),
+        "instrument": group(_instrument),
         "exit_reason": group(lambda t: t.exit_reason or "?"),
     }
     if not spot_only:

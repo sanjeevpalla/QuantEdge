@@ -303,13 +303,14 @@ export interface SignalDetail { signal: SignalRow; option_setups: OptionSetupOut
 export interface BacktestSummary {
   id: string; created_at: string | null; status: string; mode: string; start_date: string; end_date: string;
   underlyings: string[] | null; capital_inr: string | null; trades: number | null; net_pnl: string | null;
-  error: string | null; finished_at: string | null;
+  error: string | null; finished_at: string | null; strategies?: string[] | null;
+  return_pct?: string | null; win_rate_pct?: string | null; profit_factor?: string | null; max_drawdown?: string | null;
   data: { data_from: string | null; data_to: string | null; days_with_data: number; weekdays_requested: number;
           weekdays_without_data: number; partial: boolean } | null;
 }
 
 export interface BacktestGroupStats {
-  trades: number; net_pnl: string; win_rate_pct: string | null; avg_win: string | null; avg_loss: string | null;
+  trades: number; wins?: number; losses?: number; gross_profit?: string; gross_loss?: string; net_pnl: string; win_rate_pct: string | null; avg_win: string | null; avg_loss: string | null;
   expectancy: string | null; avg_r: string | null; profit_factor: string | null; from?: string; to?: string;
 }
 
@@ -322,13 +323,51 @@ export interface LegsReport {
   held_overnight: number; flags: Record<string, number>; losses_beyond_stop: number;
 }
 
+/** A premium-breakout strategy's backtest report (spec §12.6). */
+export interface PremiumReport {
+  cycles: number; side_days: number; entries: number; not_entered: Record<string, number>;
+  by_side: Record<string, BacktestGroupStats>; by_year: Record<string, BacktestGroupStats>;
+  by_days_to_expiry: Record<string, BacktestGroupStats>; by_overnight_index_gap: Record<string, BacktestGroupStats>;
+  by_exit_reason: Record<string, BacktestGroupStats>; held_overnight: number; entry_gaps: number;
+  entries_next_session: number; stop_gaps: number; ambiguous_bars: number; exits_on_last_price: number;
+  losses_beyond_stop: number;
+}
+
+/** One strategy's saved backtest inputs (spec §12.1, v1.15). `account` null = its paper account. */
+export interface BacktestConfig {
+  start_date: string | null; end_date: string | null; underlyings: string[];
+  mode: "OPTIONS" | "UNDERLYING_SIGNAL_BACKTEST";
+  trigger_model: "OPTION_PREMIUM" | "UNDERLYING_TOUCH" | "UNDERLYING_CLOSE";
+  spread_pct: number; slippage_ticks: number; account: StrategyAccount | null;
+}
+
 export interface BacktestMetrics {
   overall?: BacktestGroupStats;
   option_legs?: Record<string, LegsReport> | { skipped: string };
+  premium_breakout?: Record<string, PremiumReport> | { skipped: string };
   costs?: Record<string, string> | null;
+  gross_pnl?: string;
+  return_pct?: string;
+  end_capital?: string;
   max_drawdown?: string;
+  max_drawdown_from?: string | null;
+  longest_drawdown_days?: number;
   max_consecutive_losses?: number;
+  max_consecutive_wins?: number;
   largest_loss?: string | null;
+  best_trade?: string | null;
+  avg_holding_minutes?: number | null;
+  trading_days?: number;
+  days_traded?: number;
+  signals_confirmed?: number;
+  rejected?: number;
+  stop_overruns?: { count: number; worst_inr: string; average_inr: string | null; worst_r: string; average_r?: string | null;
+    trades: { key: string; planned: string; realised: string }[] };
+  capital?: { peak_capital_deployed: string; average_capital_deployed: string | null; starting_capital?: string | null;
+    peak_utilization_pct?: string | null; average_utilization_pct?: string | null };
+  accounts?: Record<string, { capital_inr: number; end_capital: string; max_trades_per_day: number; gap_buffer_pct_of_stop: number }>;
+  strategy_rejections?: Record<string, number>;
+  by?: Record<string, Record<string, BacktestGroupStats>>;
   equity_curve?: { date: string; pnl: string; cumulative: string }[];
   rejections_by_reason?: Record<string, number>;
   splits?: Record<string, BacktestGroupStats>;
@@ -367,3 +406,12 @@ export interface PaperPositionOut {
 export interface AlertOut { id: string; created_at: string | null; kind: string; status: string; attempts: number; error: string | null; message: string; sent_at: string | null }
 
 export interface TelegramStatus { configured: boolean; enabled: boolean; last_sent_at: string | null }
+
+// ---- links between the Strategies and Backtest pages (spec §9.5, v1.15)
+/** Premium-breakout and multi-leg strategies pick option contracts themselves (Strategies → Options tab). */
+export const isOptionKind = (s: StrategyInfo | undefined) =>
+  s?.custom?.kind === "premium_breakout" || s?.custom?.kind === "option_legs";
+export const strategyHref = (s: StrategyInfo | undefined, sid: string) =>
+  `/strategies?${isOptionKind(s) ? "type=options&" : ""}sel=${encodeURIComponent(sid)}`;
+export const backtestHref = (sid: string, run?: string) =>
+  `/backtests?strategy=${encodeURIComponent(sid)}${run ? `&run=${run}` : ""}`;

@@ -1,7 +1,7 @@
 import { type CSSProperties, type ReactNode, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
-  accountsOf, api, ApiError, DEFAULT_ACCOUNT, type BacktestStats, type OptionLegsDefinition, type PremiumDefinition, type SettingsOut, type StrategyAccount,
+  accountsOf, api, ApiError, backtestHref, DEFAULT_ACCOUNT, type BacktestStats, type OptionLegsDefinition, type PremiumDefinition, type SettingsOut, type StrategyAccount,
   type StrategyCatalogue, type StrategyInfo,
 } from "../lib/api";
 import { AccountDialog, accountText } from "../components/AccountDialog";
@@ -185,7 +185,7 @@ function Performance({ s, cat }: { s: StrategyInfo; cat: StrategyCatalogue }) {
           {s.backtest_merged_trades > 0 && <p className="muted small">Plus {s.backtest_merged_trades} trade(s) merged with other strategies.</p>}
         </>
       )}
-      <Link className="sg-link" to="/backtests">Open Backtest →</Link>
+      <Link className="sg-link" to={backtestHref(s.strategy_id)}>Backtest this strategy →</Link>
 
       <div className="sg-sec-h"><h3>Signals</h3><span className="muted small">last {cat.signal_stats_days} days{s.signals.last_date && ` · latest ${s.signals.last_date}`}</span></div>
       <div className="sg-metrics three">
@@ -234,7 +234,7 @@ function DetailShell({ s, fam, meta, tab, setTab, onToggle, onBacktest, busy, ac
           <div className="sg-onpair">
             <span className="sg-sw">
               <Toggle on={backtestOn(s)} busy={busy} label={`Backtest ${s.name}`} onChange={onBacktest} />
-              <b>Backtest</b><span className="muted">{backtestOn(s) ? "listed on the Backtest page" : "off"}</span>
+              <b>Backtest</b><span className="muted">{backtestOn(s) ? <>listed on the <Link to={backtestHref(s.strategy_id)}>Backtest page →</Link></> : "off"}</span>
             </span>
             <span className="sg-sw">
               <Toggle on={s.enabled} busy={busy} label={`Paper trade ${s.name}`} onChange={onToggle} locked={lockedText(s)} />
@@ -456,7 +456,8 @@ export function Strategies() {
   const nav = useNavigate();
   const [onlyOn, setOnlyOn] = useState(false);
   const [q, setQ] = useState("");
-  const [sel, setSelState] = useState<string>(() => localStorage.getItem("qe.strategies.sel") ?? "S01");
+  // A link from the Backtest page names the strategy (?sel=ID); otherwise the last one looked at.
+  const [sel, setSelState] = useState<string>(() => params.get("sel") ?? localStorage.getItem("qe.strategies.sel") ?? "S01");
   const setSel = (id: string) => { setSelState(id); localStorage.setItem("qe.strategies.sel", id); };
   const [tab, setTabState] = useState<Tab>(() => (localStorage.getItem("qe.strategies.tab") as Tab) || "overview");
   const setTab = (t: Tab) => { setTabState(t); localStorage.setItem("qe.strategies.tab", t); };
