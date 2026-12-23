@@ -564,12 +564,7 @@ export function Backtests() {
   return (
     <>
       <h1>Backtest</h1>
-      <p className="lead">
-        Each strategy that is on for backtest is listed here with its own settings. A run replays it over stored candles
-        and simulates its option trades on expired-contract history, with the same setup, charges and rules as paper
-        trading. Missing data is reported, never filled in. Switch strategies on or off for backtest
-        in <Link to="/strategies">Strategies</Link>.
-      </p>
+      <p className="lead">Each strategy that is on for backtest is listed here with its own settings.</p>
       {catalogue.error && <p className="error">{catalogue.error}</p>}
       {askedOff && <p className="warning"><strong>{nameOf(askedOff)}</strong> is switched off for backtest. Switch it on in <Link to={strategyHref(askedOff, askedOff.strategy_id)}>Strategies</Link> to backtest it.</p>}
       {catalogue.data && shown.length === 0 && <p className="warning">No strategy is on for backtest. Switch one on in <Link to="/strategies">Strategies</Link>.</p>}

@@ -569,11 +569,12 @@ export function Strategies() {
       <div className="sg-hero">
         <div>
           <h1>Strategies</h1>
-          <p className="lead">
-            {place === "index" ? <>The 15 approved pattern strategies from the strategy rulebook{d && ` v${d.rulebook_version}`}, plus the index strategies you build. Each strategy has two switches: Backtest (listed on the Backtest page) and Paper (paper trades in its own account).</>
-              : place === "options" ? "Option strategies you build: contracts picked by strike or premium, bought or sold in one or more legs. Each trades in its own paper account."
+          {place !== "index" && (
+            <p className="lead">
+              {place === "options" ? "Option strategies you build: contracts picked by strike or premium, bought or sold in one or more legs. Each trades in its own paper account."
                 : place === "futures" ? "Index futures strategies." : "Strategies that trade NSE stocks."}
-          </p>
+            </p>
+          )}
         </div>
         <button type="button" className="primary sg-new" onClick={() => nav(NEW_URL[place])}><span aria-hidden>＋</span> New strategy</button>
       </div>
@@ -748,9 +749,6 @@ export function Strategies() {
         </div>
       </div>
       </>}
-      <p className="muted small sg-foot">
-        Schematics are illustrations of each rule, not market data. Full rules: docs/STRATEGY_RULEBOOK.md §4.
-      </p>
       {ask && (
         <AccountDialog sid={ask.s.strategy_id} name={label(ask.s)}
                        title={ask.enabling ? `Paper trade ${ask.s.name}?` : "Paper account"}
