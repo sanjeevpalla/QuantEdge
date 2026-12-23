@@ -51,12 +51,23 @@ def build_strategies(
 
 
 def custom_strategies(db: "Session", shared: SharedParams | None = None) -> dict[str, Strategy]:
-    from sqlalchemy import select
 
-    from app.db.models import CustomStrategy as Row
     from app.strategies.custom import build
 
     shared = shared or load_shared()
-    rows = db.scalars(select(Row).where(Row.archived.is_(False)).order_by(Row.id)).all()
-    return {r.id: build(r.id, r.name, r.version, r.definition, shared, r.updated_at.date(), r.created_by)
-            for r in rows}
+    return {v.id: build(v.id, v.name, v.version, v.definition, shared, v.created_at.date(), v.created_by)
+            for v in live_versions(db)}
+
+
+def live_versions(db: "Session", kind: str | None = None) -> list:
+    """Every saved version that is not deleted, of strategies that are not deleted; each is a strategy of its own
+    (`.id` is C002, C002v2, ...)."""
+    from sqlalchemy import select
+
+    from app.db.models import CustomStrategy as Row
+    from app.db.models import CustomStrategyVersion as Version
+
+    rows = db.scalars(select(Version).join(Row, Row.id == Version.strategy_id)
+                      .where(Row.archived.is_(False), Version.archived.is_(False))
+                      .order_by(Version.strategy_id, Version.version)).all()
+    return [v for v in rows if kind is None or (v.definition or {}).get("kind", "signal") == kind]

@@ -196,7 +196,6 @@ function Performance({ s, cat }: { s: StrategyInfo; cat: StrategyCatalogue }) {
 
 type Tab = "overview" | "rules" | "performance";
 const TABS: [Tab, string][] = [["overview", "Overview"], ["rules", "Rules"], ["performance", "Performance"]];
-
 function DetailShell({ s, fam, meta, tab, setTab, onToggle, busy, actions, children }: {
   s: StrategyInfo; fam: Fam; meta: string; tab: Tab; setTab: (t: Tab) => void; onToggle: () => void; busy: boolean;
   actions?: ReactNode; children: ReactNode;
@@ -210,6 +209,7 @@ function DetailShell({ s, fam, meta, tab, setTab, onToggle, busy, actions, child
           <div>
             <div className="sg-eyebrow">{FAM_LABEL[fam]} · {meta}</div>
             <h2>{s.name}</h2>
+            {s.custom && <div className="sg-version">Version {s.custom.version}</div>}
           </div>
         </div>
         <div className="sg-chips"><SideBadge d={s.direction} />{s.enabled ? <span className="sg-state on">● Active</span> : <span className="sg-state">○ Off</span>}</div>
@@ -242,7 +242,7 @@ function CustomDetail({ s, cat, onToggle, busy, onDelete, tab, setTab }: {
   const w = c.window;
   const pd = premiumOf(s);
   return (
-    <DetailShell s={s} fam="custom" meta={`version ${s.version.split(".").pop()} · saved ${s.approved_at}`} tab={tab} setTab={setTab}
+    <DetailShell s={s} fam="custom" meta={`${s.strategy_id} · saved ${s.approved_at}`} tab={tab} setTab={setTab}
                  onToggle={onToggle} busy={busy}
                  actions={<span className="sg-actions">
                    <Link className="sg-act" to={`/strategies/${s.strategy_id}/edit`}>
@@ -382,7 +382,7 @@ export function Strategies() {
     const enabled = cat.data.strategies.filter((x) => x.enabled).map((x) => x.strategy_id);
     const next = s.enabled ? enabled.filter((x) => x !== s.strategy_id) : [...enabled, s.strategy_id];
     const ok = await confirm({
-      title: `${s.enabled ? "Disable" : "Enable"} ${s.name}?`,
+      title: `${s.enabled ? "Disable" : "Enable"} ${s.name}${s.custom ? `, version ${s.custom.version}` : ""}?`,
       message: s.enabled ? "It stops emitting signals. It still runs in replays and backtests as research." : "It starts emitting paper signals from the next final 5-minute candle.",
       confirmLabel: s.enabled ? "Disable" : "Enable", tone: s.enabled ? "warning" : "success",
     });
@@ -398,9 +398,9 @@ export function Strategies() {
 
   async function remove(s: StrategyInfo) {
     const ok = await confirm({
-      title: `Delete ${s.name}?`,
-      message: "It is switched off and removed from the list. Its past signals and backtests are kept.",
-      confirmLabel: "Delete strategy", tone: "danger",
+      title: `Delete ${s.name}, version ${s.custom?.version ?? 1}?`,
+      message: "This version is switched off and removed from the list. Its other versions stay, and its past signals, trades and backtests are kept.",
+      confirmLabel: "Delete version", tone: "danger",
     });
     if (!ok) return;
     setBusy(true);
@@ -408,7 +408,7 @@ export function Strategies() {
       await api(`/custom-strategies/${s.strategy_id}`, { method: "DELETE" });
       setError(null);
       cat.reload();
-      toast("success", `${s.name} deleted`);
+      toast("success", `${s.name} version ${s.custom?.version ?? 1} deleted`);
     } catch (e) { setError(errorText(e)); toast("error", "Could not delete the strategy", errorText(e)); } finally { setBusy(false); }
   }
 
@@ -520,6 +520,7 @@ export function Strategies() {
                         <div className="sg-card-head">
                           <div className="sg-card-title">
                             <h3>{s.name}</h3>
+                            {cu && <div className="sg-version">Version {cu.version}</div>}
                             <div className="sg-card-tags">
                               <SideBadge d={s.direction} />
                               <span className="sg-time">

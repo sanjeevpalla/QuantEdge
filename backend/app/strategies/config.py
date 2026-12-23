@@ -89,7 +89,7 @@ class Approval(_Strict):
 
 
 class StrategyConfig(_Strict):
-    strategy_id: str = Field(pattern=r"^(S(0[1-9]|1[0-5])|C\d{3})$")  # C###: strategy builder
+    strategy_id: str = Field(pattern=r"^(S(0[1-9]|1[0-5])|C\d{3}(v\d{1,5})?)$")  # C###[vN]: strategy builder
     name: str
     version: str = Field(pattern=r"^\d+\.\d+\.\d+$")
     enabled: bool  # default feature flag; Settings -> strategies.enabled overrides at runtime

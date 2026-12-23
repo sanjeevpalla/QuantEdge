@@ -514,15 +514,16 @@ def test_live_signals_use_a_custom_strategy_option_plan():
 
     plan = {"modes": ["DEFINED_RISK_SELLING"], "strike_selection": "OTM1", "spread_short_strike": "OTM1",
             "spread_width_strikes": 2, "min_days_to_expiry": 1}
-    rows = {"C001": SimpleNamespace(definition={"options": plan}), "C002": SimpleNamespace(definition={})}
+    rows = {("C001", 1): SimpleNamespace(definition={}), ("C001", 2): SimpleNamespace(definition={"options": plan}),
+            ("C002", 1): SimpleNamespace(definition={})}
     db = SimpleNamespace(get=lambda _model, key: rows.get(key))
     base = AppConfig()
 
-    cfg, src = with_strategy_options(db, SimpleNamespace(strategy_ids=["C001"], strategy_id="C001"), base)
+    cfg, src = with_strategy_options(db, SimpleNamespace(strategy_ids=["C001v2"], strategy_id="C001v2"), base)
     o = cfg.options
-    assert src == "STRATEGY:C001" and o.modes == ["DEFINED_RISK_SELLING"] and o.default_strike_selection == "OTM1"
+    assert src == "STRATEGY:C001v2" and o.modes == ["DEFINED_RISK_SELLING"] and o.default_strike_selection == "OTM1"
     assert (o.spread_short_strike, o.spread_width_strikes, o.min_days_to_expiry) == ("OTM1", 2, 1)
     assert base.options.modes == ["BUY_OPTIONS", "DEFINED_RISK_SELLING"]  # Settings untouched
-    for ids in (["C002"], ["S01"], ["C001", "S01"]):  # no plan, a book strategy, a merged signal
+    for ids in (["C001"], ["C002"], ["S01"], ["C001v2", "S01"]):  # each version its own plan; book; merged
         cfg, src = with_strategy_options(db, SimpleNamespace(strategy_ids=ids, strategy_id=ids[0]), base)
         assert src == "SETTINGS" and cfg is base

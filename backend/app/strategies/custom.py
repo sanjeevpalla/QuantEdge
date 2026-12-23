@@ -26,7 +26,19 @@ from app.strategies.config import Approval, SharedParams, StrategyConfig
 from app.strategies.context import StrategyContext
 from app.strategies.types import Direction, Evaluation, Status
 
-ID_PATTERN = re.compile(r"^C\d{3}$")
+# Every saved version is a strategy of its own (owner decision 2026-12-23): version 1 keeps the plain id (C002),
+# later versions add the number (C002v2). At most 10 characters, the width of the strategy_id columns.
+ID_PATTERN = re.compile(r"^(C\d{3})(?:v([2-9]|[1-9]\d{1,4}))?$")
+
+
+def version_id(base: str, version: int) -> str:
+    return base if version == 1 else f"{base}v{version}"
+
+
+def split_id(sid: str) -> tuple[str, int] | None:
+    """C002 -> (C002, 1), C002v3 -> (C002, 3); None for anything else."""
+    m = ID_PATTERN.match(sid)
+    return (m.group(1), int(m.group(2) or 1)) if m else None
 MAX_CONDITIONS = 10
 MAX_INDICATOR_PERIOD = 200
 

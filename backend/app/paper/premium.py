@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 from app.backtest.btst import Quote as SelQuote
 from app.backtest.btst import select as select_side
 from app.core.clock import IST
-from app.db.models import CustomStrategy, DailyRiskState, PaperFill, PaperOrder, PaperPosition, PremiumCycle
+from app.db.models import CustomStrategyVersion, DailyRiskState, PaperFill, PaperOrder, PaperPosition, PremiumCycle
 from app.options.chain import parse_fyers_chain, select_expiry
 from app.options.setups import tick_down, tick_up
 from app.paper import alerts as A
@@ -140,14 +140,12 @@ def ltp_quotes(fetch: QuoteFetcher, symbols: list[str]) -> dict[str, tuple[Decim
 
 
 # ---- cycles --------------------------------------------------------------------------------------------------
-def strategies(db: Session, config: AppConfig) -> list[tuple[CustomStrategy, PremiumBreakout]]:
+def strategies(db: Session, config: AppConfig) -> list[tuple[CustomStrategyVersion, PremiumBreakout]]:
+    """Enabled premium-breakout versions; each version (C002, C002v2, ...) runs as a strategy of its own."""
+    from app.strategies.registry import live_versions
+
     enabled = set(config.strategies.enabled)
-    rows = db.scalars(select(CustomStrategy).where(CustomStrategy.archived.is_(False))).all()
-    out = []
-    for r in rows:
-        if r.id in enabled and (r.definition or {}).get("kind") == KIND:
-            out.append((r, parse_definition(r.definition)))
-    return out
+    return [(v, parse_definition(v.definition)) for v in live_versions(db, KIND) if v.id in enabled]
 
 
 def _side_dict(sel, info=None, trigger=None) -> dict:
@@ -161,7 +159,7 @@ def _side_dict(sel, info=None, trigger=None) -> dict:
                    "position_id": None}
 
 
-def select_cycle(db: Session, row: CustomStrategy, d: PremiumBreakout, today: date, now: datetime,
+def select_cycle(db: Session, row: CustomStrategyVersion, d: PremiumBreakout, today: date, now: datetime,
                  fetch_chain: ChainFetcher) -> PremiumCycle:
     """Freeze each side's contract from the live option chain (raises if the chain cannot be read)."""
     from app.options.service import contracts_for, listed_expiries

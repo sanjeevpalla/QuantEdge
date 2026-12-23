@@ -122,9 +122,34 @@ def test_strategy_builder_crud_enable_and_archive(client):
     plan = {"modes": ["BUY_OPTIONS"], "strike_selection": "ITM1"}
     up = client.put(f"/api/v1/custom-strategies/{sid}", json={"name": "PDH break", "definition": {
         **definition, "max_signals_per_day": 2, "options": plan}}, headers=h)
-    assert up.status_code == 200 and up.json()["version"] == 2
+    assert up.status_code == 200 and up.json()["version"] == 2 and up.json()["id"] == f"{sid}v2"
     assert up.json()["option_trade"] == "buy ITM1 call; nearest expiry"
     assert up.json()["definition"]["options"]["spread_width_strikes"] == 1
+    v2 = f"{sid}v2"
+    same = client.put(f"/api/v1/custom-strategies/{v2}", json={"name": "PDH break", "definition": up.json()[
+        "definition"]}, headers=h)
+    assert same.status_code == 200 and same.json()["id"] == v2  # nothing changed: no new version
+
+    # Every version is a strategy of its own: version 1 is unchanged and still enabled, version 2 starts off.
+    v1 = client.get(f"/api/v1/custom-strategies/{sid}").json()
+    assert v1["version"] == 1 and v1["definition"]["max_signals_per_day"] == 1
+    cat = {s["strategy_id"]: s for s in client.get("/api/v1/strategies").json()["strategies"]}
+    assert cat[sid]["enabled"] and not cat[v2]["enabled"] and cat[v2]["custom"]["version"] == 2
+    assert cat[v2]["custom"]["base_id"] == sid and len(cat) == 17
+    both = client.put("/api/v1/settings/strategies", json={"values": {"enabled": [sid, v2]}, "confirm": True},
+                      headers=h)
+    assert both.status_code == 200, both.text
+    v3 = client.put(f"/api/v1/custom-strategies/{sid}", json={"name": "PDH break v1 tweak", "definition": {
+        **definition, "max_signals_per_day": 3}}, headers=h)  # edit of version 1 -> version 3
+    assert v3.status_code == 200 and v3.json()["id"] == f"{sid}v3"
+    hist = client.get(f"/api/v1/custom-strategies/{sid}/versions").json()
+    assert hist["latest_version"] == 3 and [v["id"] for v in hist["versions"]] == [sid, v2, f"{sid}v3"]
+    assert client.get(f"/api/v1/custom-strategies/{sid}v9").status_code == 404
+
+    drop = client.delete(f"/api/v1/custom-strategies/{sid}v3", headers=h)
+    assert drop.status_code == 200 and drop.json()["strategy_archived"] is False
+    assert client.get(f"/api/v1/custom-strategies/{sid}v3").status_code == 404
+    assert client.get(f"/api/v1/custom-strategies/{sid}").status_code == 200
 
     pv = client.post("/api/v1/custom-strategies/preview", json={"definition": definition, "underlying": "NIFTY",
                                                                 "date": "2026-12-18"}, headers=h)
@@ -135,9 +160,12 @@ def test_strategy_builder_crud_enable_and_archive(client):
     assert bt.status_code == 422 and "unknown strategies" not in bt.text  # id accepted; only the dates are wrong
 
     gone = client.delete(f"/api/v1/custom-strategies/{sid}", headers=h)
-    assert gone.status_code == 200
-    assert sid not in client.get("/api/v1/settings").json()["config"]["strategies"]["enabled"]
-    assert all(s["strategy_id"] != sid for s in client.get("/api/v1/strategies").json()["strategies"])
+    assert gone.status_code == 200 and gone.json()["strategy_archived"] is False
+    last = client.delete(f"/api/v1/custom-strategies/{v2}", headers=h)
+    assert last.status_code == 200 and last.json()["strategy_archived"] is True
+    on_now = client.get("/api/v1/settings").json()["config"]["strategies"]["enabled"]
+    assert sid not in on_now and v2 not in on_now
+    assert all(not s["strategy_id"].startswith(sid) for s in client.get("/api/v1/strategies").json()["strategies"])
     assert client.get(f"/api/v1/custom-strategies/{sid}").status_code == 404
 
 
@@ -543,6 +571,7 @@ def test_premium_breakout_paper_cycle(client):
 
     from app.db.models import (
         CustomStrategy,
+        CustomStrategyVersion,
         DailyRiskState,
         Instrument,
         InstrumentVersion,
@@ -586,6 +615,10 @@ def test_premium_breakout_paper_cycle(client):
                                      tick_size=Decimal("0.05"), valid_from=day))
         db.add(CustomStrategy(id="C900", name="BTST test", description="", direction="BOTH", version=1,
                               definition={"kind": "premium_breakout"}, archived=False, created_by="test"))
+        db.flush()
+        db.add(CustomStrategyVersion(strategy_id="C900", version=1, name="BTST test", description="",
+                                     direction="BOTH", definition={"kind": "premium_breakout"}, archived=False,
+                                     created_by="test"))
         db.flush()
         update_section(db, "strategies", {"enabled": ["C900"]}, "test")
         _, config = get_active(db)

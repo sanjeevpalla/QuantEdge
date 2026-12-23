@@ -244,3 +244,14 @@ def test_no_bar_after_the_exit_time_closes_on_the_last_price():
 
 def test_selection_premium_bar_time():
     assert B._ist(DAY, time(9, 20)) - timedelta(minutes=5) == datetime(2026, 12, 17, 9, 15, tzinfo=IST)
+
+
+def test_every_version_has_its_own_strategy_id():
+    from app.settings.schema import is_strategy_id
+    from app.strategies.custom import split_id, version_id
+
+    assert [version_id("C002", n) for n in (1, 2, 17)] == ["C002", "C002v2", "C002v17"]
+    assert split_id("C002") == ("C002", 1) and split_id("C002v17") == ("C002", 17)
+    for bad in ("C002v1", "C002v0", "C002v02", "C02", "C002v123456", "S01"):
+        assert split_id(bad) is None
+    assert is_strategy_id("C002v3") and not is_strategy_id("C002v1") and len(version_id("C999", 99999)) == 10

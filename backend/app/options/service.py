@@ -48,14 +48,14 @@ ChainFetcher = Callable[[str, date, int], dict]
 def with_strategy_options(db: Session, sig: StrategySignal, config: AppConfig) -> tuple[AppConfig, str]:
     """A signal from one strategy-builder strategy with its own option plan uses that plan instead of
     Settings -> options. Merged signals (several strategies on one candle) keep the Settings defaults."""
-    from app.db.models import CustomStrategy
-    from app.settings.schema import CUSTOM_ID
-    from app.strategies.custom import OptionPlan
+    from app.db.models import CustomStrategyVersion
+    from app.strategies.custom import OptionPlan, split_id
 
     ids = list(sig.strategy_ids or [sig.strategy_id])
-    if len(ids) != 1 or not CUSTOM_ID.match(ids[0]):
+    key = split_id(ids[0]) if len(ids) == 1 else None
+    if key is None:
         return config, "SETTINGS"
-    row = db.get(CustomStrategy, ids[0])
+    row = db.get(CustomStrategyVersion, key)
     plan = (row.definition or {}).get("options") if row else None
     if not plan:
         return config, "SETTINGS"

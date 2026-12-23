@@ -71,7 +71,7 @@ export interface StrategyInfo {
   backtest: BacktestStats | null;
   backtest_merged_trades: number;
   custom?: {
-    description: string; summary: string[]; stop: string; option_trade: string; window: { start: string; end: string } | null;
+    base_id: string; version: number; description: string; summary: string[]; stop: string; option_trade: string; window: { start: string; end: string } | null;
     max_signals_per_day: number | null; definition: StrategyDefinition | PremiumDefinition;
     kind?: "signal" | "premium_breakout"; policy?: string | null;
   };
@@ -138,7 +138,7 @@ export interface PremiumDefinition {
 }
 
 export interface CustomStrategyOut {
-  id: string; name: string; description: string; direction: string; version: number;
+  id: string; base_id: string; name: string; description: string; direction: string; version: number;
   definition: StrategyDefinition | PremiumDefinition; summary: string[]; stop: string; option_trade: string;
   kind?: "signal" | "premium_breakout"; policy?: string | null;
 }

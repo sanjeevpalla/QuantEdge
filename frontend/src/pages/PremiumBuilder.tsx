@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, type CustomStrategyOut, type PremiumDefinition, type TradePolicy } from "../lib/api";
+import { useToast } from "../components/Dialogs";
 
 /** The baseline of "BTST 9-20 Option Buying Strategy" (v1.0): every value is this strategy's own. */
 export const PREMIUM_DEFAULT: PremiumDefinition = {
@@ -58,6 +59,13 @@ function sentences(d: PremiumDefinition): string[] {
   return [sel, entry, stop, exit, `${size}; at most ${p.max_trades_per_day ?? "the Settings number of"} trade${p.max_trades_per_day === 1 ? "" : "s"} a day.`];
 }
 
+/** What a save sends; also the snapshot that tells whether anything was edited. */
+function bodyOf(name: string, description: string, d: PremiumDefinition) {
+  const definition = { ...d, policy: { ...d.policy, square_off: d.policy.holding === "INTRADAY" ? d.policy.square_off : null,
+    risk_budget_inr: d.policy.sizing === "RISK_BUDGET" ? d.policy.risk_budget_inr : null } };
+  return { name, description, definition };
+}
+
 export function PremiumBuilder() {
   const { id } = useParams();
   const editing = Boolean(id);
@@ -68,12 +76,17 @@ export function PremiumBuilder() {
   const [loaded, setLoaded] = useState(!editing);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [version, setVersion] = useState(0);
+  const [snap, setSnap] = useState("");
+  const toast = useToast();
 
   useEffect(() => {
     if (!id) return;
     api<CustomStrategyOut>(`/custom-strategies/${id}`).then((s) => {
-      setName(s.name); setDescription(s.description);
-      setD(normalise(s.definition as PremiumDefinition));
+      const def = normalise(s.definition as PremiumDefinition);
+      setName(s.name); setDescription(s.description); setVersion(s.version);
+      setD(def);
+      setSnap(JSON.stringify(bodyOf(s.name, s.description, def)));
       setLoaded(true);
     }).catch((e) => setError(errorText(e)));
   }, [id]);
@@ -89,17 +102,17 @@ export function PremiumBuilder() {
   async function save() {
     setSaving(true); setError(null);
     try {
-      const definition = { ...d, policy: { ...d.policy, square_off: d.policy.holding === "INTRADAY" ? d.policy.square_off : null,
-        risk_budget_inr: d.policy.sizing === "RISK_BUDGET" ? d.policy.risk_budget_inr : null } };
-      const body = { name, description, definition };
+      const body = bodyOf(name, description, d);
       const s = id
         ? await api<CustomStrategyOut>(`/custom-strategies/${id}`, { method: "PUT", body })
         : await api<CustomStrategyOut>("/custom-strategies", { method: "POST", body });
       localStorage.setItem("qe.strategies.sel", s.id);
+      if (id) toast("success", `Saved as version ${s.version}`, `Version ${version} is kept as it was. The new version starts switched off.`);
       nav("/strategies");
     } catch (e) { setError(errorText(e)); } finally { setSaving(false); }
   }
 
+  const dirty = !editing || JSON.stringify(bodyOf(name, description, d)) !== snap;
   const p = d.policy;
   const overnight = p.holding === "OVERNIGHT";
   return (
@@ -108,6 +121,7 @@ export function PremiumBuilder() {
         <div>
           <p className="small"><Link to="/strategies">← Strategies</Link></p>
           <h1>{editing ? `Edit ${name || "strategy"}` : "New premium breakout strategy"}</h1>
+          {editing && version > 0 && <div className="sg-version">Version {version} · saving makes a new version and keeps this one</div>}
           <p className="muted small">
             Picks option contracts by premium at a fixed time and buys the ones whose premium breaks out. Every setting below is this
             strategy's own; Settings only supply paper-trading slippage and brokerage. Switch it on in Strategies to paper trade it.
@@ -115,7 +129,8 @@ export function PremiumBuilder() {
         </div>
         <div className="sb-actions">
           <Link to="/strategies" className="sb-cancel">Cancel</Link>
-          <button type="button" onClick={() => void save()} disabled={saving || !loaded}>{saving ? "Saving…" : editing ? "Save changes" : "Save strategy"}</button>
+          <button type="button" onClick={() => void save()} disabled={saving || !loaded || !dirty}
+                  title={dirty ? undefined : "Change a setting to save a new version"}>{saving ? "Saving…" : editing ? "Save as new version" : "Save strategy"}</button>
         </div>
       </div>
       {error && <p className="error">{error}</p>}

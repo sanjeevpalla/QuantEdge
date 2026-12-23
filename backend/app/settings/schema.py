@@ -173,7 +173,7 @@ class ContextSection(_Strict):
 
 
 STRATEGY_IDS = tuple(f"S{i:02d}" for i in range(1, 16))
-CUSTOM_ID = re.compile(r"^C\d{3}$")  # user-built strategies (strategy builder)
+CUSTOM_ID = re.compile(r"^C\d{3}(?:v([2-9]|[1-9]\d{1,4}))?$")  # strategy builder: C002 (version 1), C002v2, ...
 
 
 def is_strategy_id(x: str) -> bool:

@@ -542,3 +542,26 @@ class CustomStrategy(Base):
     created_by: Mapped[str] = mapped_column(String(40))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CustomStrategyVersion(Base):
+    """Every saved version of a user-built strategy (migration 0011). Each version is a strategy of its own, with the
+    id C002 (version 1) or C002v<version>; the strategy row holds the latest version number. Deleting a version
+    archives it."""
+
+    __tablename__ = "custom_strategy_versions"
+
+    strategy_id: Mapped[str] = mapped_column(ForeignKey("custom_strategies.id"), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    description: Mapped[str] = mapped_column(Text, default="")
+    direction: Mapped[str] = mapped_column(String(5))
+    definition: Mapped[dict] = mapped_column(JSONB)
+    archived: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_by: Mapped[str] = mapped_column(String(40))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    @property
+    def id(self) -> str:
+        """The version's strategy id (same rule as app.strategies.custom.version_id)."""
+        return self.strategy_id if self.version == 1 else f"{self.strategy_id}v{self.version}"

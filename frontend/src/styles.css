@@ -572,3 +572,7 @@ button.sg-act:disabled { opacity: .55; cursor: not-allowed; background: #fff; }
 button.toast-x { background: none; color: var(--faint); padding: 0 .2rem; font-size: 1.25rem; line-height: 1; box-shadow: none; }
 button.toast-x:hover { color: var(--text); background: none; }
 @keyframes toast-in { from { opacity: 0; transform: translateX(16px); } }
+
+/* Version line under a strategy-builder strategy's name (each version is a strategy of its own) */
+.sg-version { margin-top: .1rem; font-size: .78rem; font-weight: 600; color: var(--muted); letter-spacing: .01em; }
+.sg-detail-title .sg-version { font-size: .82rem; }

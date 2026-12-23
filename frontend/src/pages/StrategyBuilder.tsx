@@ -5,6 +5,7 @@ import {
   type OptionPlan, type PreviewOut, type SettingsOut, type StrategyDefinition,
 } from "../lib/api";
 import { useApi } from "../lib/useApi";
+import { useToast } from "../components/Dialogs";
 import { PremiumBuilder } from "./PremiumBuilder";
 
 const istToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
@@ -321,13 +322,18 @@ function SignalBuilder() {
   const [loaded, setLoaded] = useState(!editing);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [version, setVersion] = useState(0);
+  const [snap, setSnap] = useState("");
+  const toast = useToast();
 
   useEffect(() => {
     if (!id) return;
     api<CustomStrategyOut>(`/custom-strategies/${id}`).then((s) => {
-      setName(s.name); setDescription(s.description);
+      setName(s.name); setDescription(s.description); setVersion(s.version);
       const d = s.definition as StrategyDefinition;
-      setDef({ ...BLANK, ...d, options: d.options ?? null, window: { start: d.window.start.slice(0, 5), end: d.window.end.slice(0, 5) } });
+      const loadedDef = { ...BLANK, ...d, options: d.options ?? null, window: { start: d.window.start.slice(0, 5), end: d.window.end.slice(0, 5) } };
+      setDef(loadedDef);
+      setSnap(JSON.stringify({ name: s.name, description: s.description, definition: loadedDef }));
       setLoaded(true);
     }).catch((e) => setError(errorText(e)));
   }, [id]);
@@ -343,18 +349,21 @@ function SignalBuilder() {
         ? await api<CustomStrategyOut>(`/custom-strategies/${id}`, { method: "PUT", body })
         : await api<CustomStrategyOut>("/custom-strategies", { method: "POST", body });
       localStorage.setItem("qe.strategies.sel", s.id);
+      if (id) toast("success", `Saved as version ${s.version}`, `Version ${version} is kept as it was. The new version starts switched off.`);
       nav("/strategies");
     } catch (e) { setError(errorText(e)); } finally { setSaving(false); }
   }
 
   const c = cat.data;
   const long = def.direction === "LONG";
+  const dirty = !editing || JSON.stringify({ name, description, definition: def }) !== snap;
   return (
     <div className="sb">
       <div className="sb-head">
         <div>
           <p className="small"><Link to="/strategies">← Strategies</Link></p>
           <h1>{editing ? `Edit ${name || "strategy"}` : "New strategy"}</h1>
+          {editing && version > 0 && <div className="sg-version">Version {version} · saving makes a new version and keeps this one</div>}
           <p className="muted small">
             A signal fires on the first 5-minute candle close where every condition holds. Saved strategies join the
             strategy list: switch them on there for paper trading, or pick them in Backtest.
@@ -362,7 +371,8 @@ function SignalBuilder() {
         </div>
         <div className="sb-actions">
           <Link to="/strategies" className="sb-cancel">Cancel</Link>
-          <button type="button" onClick={() => void save()} disabled={saving || !loaded || !c}>{saving ? "Saving…" : editing ? "Save changes" : "Save strategy"}</button>
+          <button type="button" onClick={() => void save()} disabled={saving || !loaded || !c || !dirty}
+                  title={dirty ? undefined : "Change a setting to save a new version"}>{saving ? "Saving…" : editing ? "Save as new version" : "Save strategy"}</button>
         </div>
       </div>
       {error && <p className="error">{error}</p>}
