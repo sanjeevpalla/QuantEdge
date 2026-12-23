@@ -24,6 +24,7 @@ from app.strategies.base import Strategy, end_time, q
 from app.strategies.candles import bearish, bearish_pin, bullish, bullish_pin, doji, marubozu, strong
 from app.strategies.config import Approval, SharedParams, StrategyConfig
 from app.strategies.context import StrategyContext
+from app.strategies.option_legs import OptionLegs
 from app.strategies.types import Direction, Evaluation, Status
 
 # Every saved version is a strategy of its own (owner decision 2026-12-23): version 1 keeps the plain id (C002),
@@ -552,11 +553,33 @@ def _levels_used(d: Definition) -> set[str]:
     return out
 
 
-def parse_definition(raw: dict) -> Definition | PremiumBreakout:
+def parse_definition(raw: dict) -> Definition | PremiumBreakout | OptionLegs:
     """A stored or submitted definition. Definitions saved before kinds existed have no `kind`: signal."""
     if isinstance(raw, dict) and raw.get("kind") == "premium_breakout":
         return PremiumBreakout.model_validate(raw)
+    if isinstance(raw, dict) and raw.get("kind") == "option_legs":
+        return OptionLegs.model_validate(raw)
     return Definition.model_validate(raw)
+
+
+RUNNABLE_KINDS = ("signal", "premium_breakout")  # option_legs: builder only until its engine is built (§10.7)
+
+
+def kind_of(raw: dict | None) -> str:
+    return (raw or {}).get("kind") or "signal"
+
+
+class OptionLegsStrategy(Strategy):
+    """A multi-leg option strategy in the registry. It emits no index signals and has no engine yet: research
+    only, so it can be listed but neither switched on nor backtested."""
+
+    def __init__(self, config: StrategyConfig, shared: SharedParams, definition: OptionLegs):
+        self.strategy_id = config.strategy_id
+        super().__init__(config, shared)
+        self.d = definition
+
+    def scan(self, candles, context) -> list[Evaluation]:
+        return []
 
 
 class PremiumStrategy(Strategy):
@@ -575,13 +598,14 @@ class PremiumStrategy(Strategy):
 def build(sid: str, name: str, version: int, definition: dict, shared: SharedParams, approved_at: date,
           owner: str) -> Strategy:
     d = parse_definition(definition)
-    if isinstance(d, PremiumBreakout):
+    if isinstance(d, PremiumBreakout | OptionLegs):
         cfg = StrategyConfig(
-            strategy_id=sid, name=name, version=f"1.0.{version}", enabled=False, status="READY",
+            strategy_id=sid, name=name, version=f"1.0.{version}", enabled=False,
+            status="READY" if isinstance(d, PremiumBreakout) else "RESEARCH_ONLY",
             source_pages="-", direction=d.direction, required_levels=[], cross_index="CUSTOM",
             allowed_sessions=None, params={}, provenance={}, approval=Approval(approved_by=owner,
                                                                                approved_at=approved_at))
-        return PremiumStrategy(cfg, shared, d)
+        return PremiumStrategy(cfg, shared, d) if isinstance(d, PremiumBreakout) else OptionLegsStrategy(cfg, shared, d)
     return CustomStrategy(to_config(sid, name, version, d, approved_at, owner), shared, d)
 
 

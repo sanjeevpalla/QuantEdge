@@ -1,7 +1,7 @@
 import { type CSSProperties, type ReactNode, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
-  accountsOf, api, ApiError, DEFAULT_ACCOUNT, type BacktestStats, type PremiumDefinition, type SettingsOut, type StrategyAccount,
+  accountsOf, api, ApiError, DEFAULT_ACCOUNT, type BacktestStats, type OptionLegsDefinition, type PremiumDefinition, type SettingsOut, type StrategyAccount,
   type StrategyCatalogue, type StrategyInfo,
 } from "../lib/api";
 import { AccountDialog, accountText } from "../components/AccountDialog";
@@ -115,9 +115,9 @@ function SideBadge({ d }: { d: string }) {
   return <span className={`sg-side ${d.toLowerCase()}`}>{d === "LONG" ? "▲ " : d === "SHORT" ? "▼ " : "⇅ "}{SIDE_LABEL[d] ?? d}</span>;
 }
 
-function Toggle({ on, label, onChange, busy }: { on: boolean; label: string; onChange: () => void; busy: boolean }) {
+function Toggle({ on, label, onChange, busy, locked }: { on: boolean; label: string; onChange: () => void; busy: boolean; locked?: string }) {
   return (
-    <button type="button" role="switch" aria-checked={on} aria-label={label} disabled={busy}
+    <button type="button" role="switch" aria-checked={on} aria-label={label} disabled={busy || Boolean(locked)} title={locked}
             className={`sg-switch${on ? " on" : ""}`} onClick={(e) => { e.stopPropagation(); onChange(); }}>
       <span />
     </button>
@@ -229,8 +229,8 @@ function DetailShell({ s, fam, meta, tab, setTab, onToggle, busy, actions, accou
         </div>
         <div className="sg-chips"><SideBadge d={s.direction} />{s.enabled ? <span className="sg-state on">● Active</span> : <span className="sg-state">○ Off</span>}</div>
         <div className="sg-onrow">
-          <Toggle on={s.enabled} busy={busy} label={`Enable ${s.name}`} onChange={onToggle} />
-          <span>{s.emits_signals ? "Enabled: emits paper signals" : "Disabled: replay and research only"}</span>
+          <Toggle on={s.enabled} busy={busy} label={`Enable ${s.name}`} onChange={onToggle} locked={lockedText(s)} />
+          <span>{s.runnable === false ? "Builder only: the multi-leg engine is not built yet" : s.emits_signals ? "Enabled: emits paper signals" : "Disabled: replay and research only"}</span>
           {actions}
         </div>
         {account}
@@ -245,6 +245,16 @@ function DetailShell({ s, fam, meta, tab, setTab, onToggle, busy, actions, accou
   );
 }
 
+const lockedText = (s: StrategyInfo) =>
+  s.runnable === false && !s.enabled ? "Multi-leg option strategies cannot be paper traded or backtested until their engine is built" : undefined;
+
+const legsOf = (s: StrategyInfo): OptionLegsDefinition | null =>
+  s.custom?.kind === "option_legs" ? (s.custom.definition as OptionLegsDefinition) : null;
+
+const LEG_TYPE: Record<OptionLegsDefinition["strategy_type"], string> = { INTRADAY: "Intraday", BTST: "BTST", STBT: "STBT" };
+const legsTime = (l: OptionLegsDefinition) =>
+  `${LEG_TYPE[l.strategy_type]} · ${l.entry_time.slice(0, 5)} in, ${l.exit_time.slice(0, 5)} out${l.strategy_type === "INTRADAY" ? "" : " next day"}`;
+
 const premiumOf = (s: StrategyInfo): PremiumDefinition | null =>
   s.custom?.kind === "premium_breakout" ? (s.custom.definition as PremiumDefinition) : null;
 
@@ -258,6 +268,7 @@ function CustomDetail({ s, cat, onToggle, busy, onDelete, tab, setTab, account }
   const c = s.custom!;
   const w = c.window;
   const pd = premiumOf(s);
+  const ld = legsOf(s);
   return (
     <DetailShell s={s} fam="custom" meta={`${s.strategy_id} · saved ${s.approved_at}`} tab={tab} setTab={setTab}
                  onToggle={onToggle} busy={busy} account={account}
@@ -292,7 +303,28 @@ function CustomDetail({ s, cat, onToggle, busy, onDelete, tab, setTab, account }
           <dt>Allowance</dt><dd>Its own trade limit: it does not use up the daily limit of the other strategies.</dd>
         </dl>
       )}
-      {!pd && tab === "overview" && (
+      {ld && tab === "overview" && (
+        <>
+          <p className="sg-lead">{c.description || "Multi-leg option strategy."}</p>
+          <div className="sb-rules">
+            <span className="sb-rules-h">How it trades</span>
+            <ul>{c.summary.map((x, i) => <li key={i}>{x}</li>)}</ul>
+          </div>
+          <div className="sg-facts">
+            <Metric label="Type" value={LEG_TYPE[ld.strategy_type]} />
+            <Metric label="Legs" value={ld.legs.length} />
+            <Metric label="Time" value={`${ld.entry_time.slice(0, 5)}–${ld.exit_time.slice(0, 5)}`} />
+          </div>
+          <p className="muted small">Builder only: saved and versioned, but not paper traded or backtested until the multi-leg engine is built.</p>
+        </>
+      )}
+      {ld && tab === "rules" && (
+        <dl className="sg-dl">
+          <dt>When</dt><dd>{c.summary[0]}.</dd>
+          {c.summary.slice(1).flatMap((x, i) => [<dt key={`t${i}`}>{x.split(":")[0]}</dt>, <dd key={`d${i}`}>{x.slice(x.indexOf(":") + 1).trim()}.</dd>])}
+        </dl>
+      )}
+      {!pd && !ld && tab === "overview" && (
         <>
           <p className="sg-lead">{c.description || "Your own strategy."}</p>
           <div className="sb-rules">
@@ -306,7 +338,7 @@ function CustomDetail({ s, cat, onToggle, busy, onDelete, tab, setTab, account }
           </div>
         </>
       )}
-      {!pd && tab === "rules" && (
+      {!pd && !ld && tab === "rules" && (
         <dl className="sg-dl">
           <dt>Entry</dt><dd>Close of the first candle where every condition holds.</dd>
           <dt>Stop</dt><dd>{c.stop}, plus the 0.03% buffer (at most 0.60% from entry).</dd>
@@ -552,6 +584,7 @@ export function Strategies() {
                     const cu = s.custom;
                     if (!g && !cu) return null;
                     const pd = premiumOf(s);
+                    const ld = legsOf(s);
                     const edge = edgeOf(s.backtest);
                     const isSel = selected?.strategy_id === s.strategy_id;
                     return (
@@ -566,18 +599,18 @@ export function Strategies() {
                             <div className="sg-card-tags">
                               <SideBadge d={s.direction} />
                               <span className="sg-time">
-                                {pd ? `${pd.selection_time.slice(0, 5)} pick · ${holdingText(pd)}` : cu?.window ? `${cu.window.start.slice(0, 5)}–${cu.window.end.slice(0, 5)}` : s.allowed_sessions ? s.allowed_sessions.map((x) => SESSION_LABEL[x] ?? x).join(" + ") : "Until 15:00"}
+                                {ld ? legsTime(ld) : pd ? `${pd.selection_time.slice(0, 5)} pick · ${holdingText(pd)}` : cu?.window ? `${cu.window.start.slice(0, 5)}–${cu.window.end.slice(0, 5)}` : s.allowed_sessions ? s.allowed_sessions.map((x) => SESSION_LABEL[x] ?? x).join(" + ") : "Until 15:00"}
                               </span>
                             </div>
                           </div>
-                          <Toggle on={s.enabled} busy={busy} label={`Enable ${s.name}`} onChange={() => void toggle(s)} />
+                          <Toggle on={s.enabled} busy={busy} label={`Enable ${s.name}`} onChange={() => void toggle(s)} locked={lockedText(s)} />
                         </div>
                         {cu ? (
                           <div className="sb-rules">
-                            <span className="sb-rules-h">{pd ? "Premium breakout" : `${s.direction === "LONG" ? "Buy" : "Sell"} when`}</span>
+                            <span className="sb-rules-h">{ld ? `${ld.legs.length} leg${ld.legs.length > 1 ? "s" : ""} · ${ld.underlying}` : pd ? "Premium breakout" : `${s.direction === "LONG" ? "Buy" : "Sell"} when`}</span>
                             <ul>{cu.summary.slice(0, 3).map((x, i) => <li key={i}>{x}</li>)}</ul>
                             {cu.summary.length > 3 && <span className="muted small">+{cu.summary.length - 3} more</span>}
-                            <span className="sb-rules-stop">{pd ? `Size: ${pd.policy.sizing === "FIXED_LOTS" ? `${pd.policy.lots} lot${pd.policy.lots > 1 ? "s" : ""}` : `₹${pd.policy.risk_budget_inr?.toLocaleString("en-IN")} risk`}${accounts[s.strategy_id] ? ` · ${accounts[s.strategy_id].max_trades_per_day} trades/day` : ""}` : `Trade: ${cu.option_trade}`}</span>
+                            <span className="sb-rules-stop">{ld ? "Builder only · not paper traded yet" : pd ? `Size: ${pd.policy.sizing === "FIXED_LOTS" ? `${pd.policy.lots} lot${pd.policy.lots > 1 ? "s" : ""}` : `₹${pd.policy.risk_budget_inr?.toLocaleString("en-IN")} risk`}${accounts[s.strategy_id] ? ` · ${accounts[s.strategy_id].max_trades_per_day} trades/day` : ""}` : `Trade: ${cu.option_trade}`}</span>
                           </div>
                         ) : <div className="sg-sketch-wrap"><PatternSketch s={g.sketch} title={s.name} /></div>}
                         <p className="sg-idea">{cu ? cu.description || "Your own strategy." : g.idea}</p>

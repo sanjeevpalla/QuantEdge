@@ -37,7 +37,7 @@ function NewRun({ onCreated }: { onCreated: (id: string) => void }) {
   const [accts, setAccts] = useState<Record<string, StrategyAccount>>({});
   const all = catalogue.data?.strategies ?? [];
   // None ticked = the strategies switched on for paper trading.
-  const runIds = picked.length ? picked : all.filter((s) => s.enabled).map((s) => s.strategy_id);
+  const runIds = picked.length ? picked : all.filter((s) => s.enabled && s.runnable !== false).map((s) => s.strategy_id);
   const acct = (sid: string) => accts[sid] ?? paper[sid] ?? DEFAULT_ACCOUNT;
   const nameOf = (sid: string) => { const s = all.find((x) => x.strategy_id === sid); return s?.custom ? `${s.name} v${s.custom.version}` : s?.name ?? sid; };
   const problem = runIds.map((sid) => { const p = accountProblem(acct(sid), sid); return p ? `${sid}: ${p}` : null; }).find(Boolean) ?? null;
@@ -85,7 +85,7 @@ function NewRun({ onCreated }: { onCreated: (id: string) => void }) {
       </div>
       <p className="muted small">
         Strategies (none ticked = those switched on for paper trading):{" "}
-        {catalogue.data?.strategies.map((s) => (
+        {catalogue.data?.strategies.filter((s) => s.runnable !== false).map((s) => (
           <label key={s.strategy_id} className="check" title={s.name} style={{ marginRight: ".6rem" }}>
             <input type="checkbox" checked={picked.includes(s.strategy_id)} onChange={() => setPicked(toggle(picked, s.strategy_id))} /> {s.custom ? `${s.name} v${s.custom.version}` : s.strategy_id}
           </label>

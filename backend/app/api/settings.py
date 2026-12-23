@@ -33,6 +33,18 @@ def read_settings(db: Session = Depends(get_db), _: str = Depends(current_owner)
     return _out(version, config)
 
 
+def _refuse_unrunnable(db: Session, ids: list[str]) -> None:
+    """Multi-leg option strategies are built but have no engine yet (spec §10.7): they cannot be switched on."""
+    from app.strategies.custom import RUNNABLE_KINDS, kind_of
+    from app.strategies.registry import live_versions
+
+    kinds = {v.id: kind_of(v.definition) for v in live_versions(db)}
+    blocked = sorted(x for x in ids if x in kinds and kinds[x] not in RUNNABLE_KINDS)
+    if blocked:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            f"multi-leg option strategies cannot be paper traded yet: {blocked}")
+
+
 @router.put("/settings/{section}", response_model=SettingsOut)
 def write_section(section: str, body: SectionUpdate, db: Session = Depends(get_db),
                   owner: str = Depends(current_owner)) -> SettingsOut:
@@ -40,6 +52,8 @@ def write_section(section: str, body: SectionUpdate, db: Session = Depends(get_d
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"unknown or read-only section: {section}")
     if section in CONFIRM_REQUIRED and not body.confirm:
         raise HTTPException(status.HTTP_428_PRECONDITION_REQUIRED, f"changing {section} requires confirm=true")
+    if section == "strategies":
+        _refuse_unrunnable(db, body.values.get("enabled") or [])
     try:
         version, config = update_section(db, section, body.values, owner)
     except ValidationError as exc:

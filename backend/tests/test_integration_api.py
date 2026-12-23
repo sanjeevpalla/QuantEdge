@@ -176,6 +176,39 @@ def test_strategy_builder_crud_enable_and_archive(client):
     assert client.get(f"/api/v1/custom-strategies/{sid}").status_code == 404
 
 
+def test_multi_leg_option_strategy_is_saved_but_not_run(client):
+    """Spec §10.7: a multi-leg strategy is built, versioned and listed; no engine runs it yet."""
+    h = {"X-CSRF-Token": _login(client)}
+    definition = {"kind": "option_legs", "underlying": "BANKNIFTY", "strategy_type": "STBT",
+                  "entry_time": "15:10", "exit_time": "09:30",
+                  "legs": [{"position": "SELL", "option_type": "CE"}, {"position": "SELL", "option_type": "PE"}],
+                  "overall_stop_loss": {"mode": "MAX_AMOUNT", "value": 4000}}
+    r = client.post("/api/v1/custom-strategies", json={"name": "STBT straddle", "definition": definition}, headers=h)
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
+    assert r.json()["kind"] == "option_legs" and r.json()["direction"] == "BOTH"
+    assert r.json()["summary"][1] == "Leg 1: Sell 1 lot weekly call, ATM strike"
+    assert r.json()["definition"]["entry_time"] == "15:10:00"
+
+    mine = next(s for s in client.get("/api/v1/strategies").json()["strategies"] if s["strategy_id"] == sid)
+    assert mine["runnable"] is False and mine["status"] == "RESEARCH_ONLY" and mine["emits_signals"] is False
+
+    on = client.put("/api/v1/settings/strategies", json={"values": {"enabled": [sid]}, "confirm": True}, headers=h)
+    assert on.status_code == 422 and "cannot be paper traded" in on.text
+    bt = client.post("/api/v1/backtests", json={"start_date": "2026-12-14", "end_date": "2026-12-18",
+                                                "strategies": [sid]}, headers=h)
+    assert bt.status_code == 422
+    pv = client.post("/api/v1/custom-strategies/preview", json={"definition": definition, "underlying": "NIFTY",
+                                                                "date": "2026-12-18"}, headers=h)
+    assert pv.status_code == 422 and "not previewed" in pv.text
+
+    up = client.put(f"/api/v1/custom-strategies/{sid}", json={"name": "STBT straddle", "definition": {
+        **definition, "legs": [{"position": "SELL", "option_type": "CE", "lots": 2}]}}, headers=h)
+    assert up.status_code == 200 and up.json()["id"] == f"{sid}v2", up.text
+    for v in (sid, f"{sid}v2"):
+        assert client.delete(f"/api/v1/custom-strategies/{v}", headers=h).status_code == 200
+
+
 def test_audit_log_is_append_only(client):
     from sqlalchemy.exc import DBAPIError
 

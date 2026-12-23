@@ -35,6 +35,7 @@ from app.strategies.custom import (
     split_id,
     stop_text,
 )
+from app.strategies.option_legs import OptionLegs, legs_summary, legs_trade_text
 from app.strategies.registry import live_versions
 
 router = APIRouter(prefix="/api/v1/custom-strategies", tags=["strategy-builder"])
@@ -54,7 +55,7 @@ class PreviewIn(BaseModel):
     date: date
 
 
-def _validated(body: StrategyIn) -> tuple[Meta, Definition | PremiumBreakout]:
+def _validated(body: StrategyIn) -> tuple[Meta, Definition | PremiumBreakout | OptionLegs]:
     try:
         return Meta(name=body.name.strip(), description=body.description.strip()), parse_definition(body.definition)
     except ValidationError as exc:
@@ -64,7 +65,10 @@ def _validated(body: StrategyIn) -> tuple[Meta, Definition | PremiumBreakout]:
 
 def out(v: Version) -> dict:
     d = parse_definition(v.definition)
-    if isinstance(d, PremiumBreakout):
+    if isinstance(d, OptionLegs):
+        text = {"kind": d.kind, "summary": legs_summary(d), "stop": "per leg and overall, as set",
+                "option_trade": legs_trade_text(d), "policy": None}
+    elif isinstance(d, PremiumBreakout):
         text = {"kind": d.kind, "summary": premium_summary(d), "stop": f"{d.stop_multiplier.normalize():f}× entry fill",
                 "option_trade": f"buy {'/'.join(d.sides)} on a premium breakout", "policy": policy_text(d.policy)}
     else:
@@ -198,9 +202,9 @@ def preview(body: PreviewIn, db: Session = Depends(get_db), owner: str = Depends
     except ValidationError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             exc.errors(include_url=False, include_context=False)) from exc
-    if isinstance(strat.d, PremiumBreakout):
+    if isinstance(strat.d, PremiumBreakout | OptionLegs):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                            "premium-breakout strategies are tested with a backtest, not a one-day index preview")
+                            "option strategies are not previewed on index candles")
     candles, sctx, notes = build_context(db, body.underlying, body.date)
     if sctx is None or not candles:
         return {"candles": len(candles), "signals": [], "notes": notes + ([] if candles else ["NO_CANDLES"])}

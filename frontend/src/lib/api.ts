@@ -72,9 +72,11 @@ export interface StrategyInfo {
   backtest_merged_trades: number;
   custom?: {
     base_id: string; version: number; description: string; summary: string[]; stop: string; option_trade: string; window: { start: string; end: string } | null;
-    max_signals_per_day: number | null; definition: StrategyDefinition | PremiumDefinition;
-    kind?: "signal" | "premium_breakout"; policy?: string | null;
+    max_signals_per_day: number | null; definition: StrategyDefinition | PremiumDefinition | OptionLegsDefinition;
+    kind?: StrategyKind; policy?: string | null;
   };
+  /** False for multi-leg option strategies: built and saved, but no engine runs them yet (spec §10.7). */
+  runnable?: boolean;
 }
 
 // ---- strategy builder
@@ -136,10 +138,39 @@ export interface PremiumDefinition {
   policy: TradePolicy;
 }
 
+/** Multi-leg option strategy (spec §10.7): every setting is the strategy's own. */
+export type LegsIndex = "NIFTY" | "BANKNIFTY" | "FINNIFTY" | "MIDCPNIFTY";
+export interface StrikeCriteria {
+  mode: "STRIKE_TYPE" | "PREMIUM_RANGE" | "PREMIUM_GTE" | "PREMIUM_LTE";
+  strike_type?: string | null;  // ATM, ITM1..ITM10, OTM1..OTM10
+  premium_low?: string | null; premium_high?: string | null; premium?: string | null;
+}
+export interface LegExit { unit: "POINTS" | "PCT"; value: string }
+export interface Momentum { move: "POINTS_UP" | "POINTS_DOWN" | "PCT_UP" | "PCT_DOWN"; value: string }
+export interface OptionLeg {
+  lots: number;
+  position: "BUY" | "SELL";
+  option_type: "CE" | "PE";
+  expiry: "WEEKLY" | "NEXT_WEEKLY" | "MONTHLY" | "NEXT_MONTHLY";
+  strike: StrikeCriteria;
+  target: LegExit | null; stop_loss: LegExit | null; momentum: Momentum | null;
+}
+export interface OverallExit { mode: "MAX_AMOUNT" | "PREMIUM_PCT"; value: string }
+export interface OptionLegsDefinition {
+  kind: "option_legs";
+  underlying: LegsIndex;
+  strategy_type: "INTRADAY" | "BTST" | "STBT";
+  entry_time: string; exit_time: string;
+  legs: OptionLeg[];
+  overall_stop_loss: OverallExit | null; overall_target: OverallExit | null; overall_momentum: Momentum | null;
+}
+
+export type StrategyKind = "signal" | "premium_breakout" | "option_legs";
+
 export interface CustomStrategyOut {
   id: string; base_id: string; name: string; description: string; direction: string; version: number;
-  definition: StrategyDefinition | PremiumDefinition; summary: string[]; stop: string; option_trade: string;
-  kind?: "signal" | "premium_breakout"; policy?: string | null;
+  definition: StrategyDefinition | PremiumDefinition | OptionLegsDefinition; summary: string[]; stop: string; option_trade: string;
+  kind?: StrategyKind; policy?: string | null;
 }
 
 export interface PremiumSide {

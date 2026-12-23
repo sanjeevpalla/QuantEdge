@@ -8,6 +8,7 @@ import { useApi } from "../lib/useApi";
 import { useToast } from "../components/Dialogs";
 import { EquityBuilder } from "./EquityBuilder";
 import { FuturesBuilder } from "./FuturesBuilder";
+import { OptionLegsBuilder } from "./OptionLegsBuilder";
 import { PremiumBuilder } from "./PremiumBuilder";
 
 const istToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
@@ -293,7 +294,7 @@ function Preview({ def }: { def: StrategyDefinition }) {
   );
 }
 
-/** Routes to the editor of the strategy's kind: index conditions, or option premium breakout. */
+/** Routes to the editor of the strategy's kind: index conditions, multi-leg options, or (older) premium breakout. */
 export function StrategyBuilder() {
   const { id } = useParams();
   const [params] = useSearchParams();
@@ -305,18 +306,20 @@ export function StrategyBuilder() {
     api<CustomStrategyOut>(`/custom-strategies/${id}`).then((s) => setSavedKind(s.definition.kind ?? "signal"))
       .catch((e) => setErr(errorText(e)));
   }, [id]);
-  const kind = id ? savedKind : params.get("kind") === "premium" ? "premium_breakout" : "signal";
+  const asked = params.get("kind");
+  const kind = id ? savedKind : asked === "legs" ? "option_legs" : asked === "premium" ? "premium_breakout" : "signal";
   if (err) return <p className="error">{err}</p>;
   if (!kind) return <p className="muted">Loading…</p>;
-  const form = kind === "premium_breakout" ? <PremiumBuilder key={id ?? "new-premium"} /> : <SignalBuilder key={id ?? "new"} />;
+  const form = kind === "option_legs" ? <OptionLegsBuilder key={id ?? "new-legs"} />
+    : kind === "premium_breakout" ? <PremiumBuilder key={id ?? "new-premium"} /> : <SignalBuilder key={id ?? "new"} />;
   if (id) return form;  // editing keeps its own kind
-  const sub = params.get("market") === "futures" ? "futures" : kind === "premium_breakout" ? "options" : "index";
+  const sub = params.get("market") === "futures" ? "futures" : kind === "signal" ? "index" : "options";
   return <NewStrategy equity={params.get("market") === "equity"} sub={sub}>{form}</NewStrategy>;
 }
 
 const DERIVATIVE_TABS: [string, string, string, string][] = [
   ["index", "Index", "Rules on the index's 5-minute candles; each signal is traded as an option", "/strategies/new"],
-  ["options", "Options", "Pick contracts by premium at a set time, buy the breakout (e.g. BTST 9:20)", "/strategies/new?kind=premium"],
+  ["options", "Options", "Buy or sell calls and puts, one or more legs (straddles, condors, BTST 9:20)", "/strategies/new?kind=legs"],
   ["futures", "Futures", "Index futures · coming later", "/strategies/new?market=futures"],
 ];
 

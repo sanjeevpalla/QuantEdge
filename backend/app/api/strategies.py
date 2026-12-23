@@ -53,12 +53,15 @@ def strategies(db: Session = Depends(get_db), _: str = Depends(current_owner)) -
 def _custom_entry(r, enabled: set[str], stats: dict, bt: dict | None) -> dict:
     """One entry per saved version: every version of a strategy is a strategy of its own (C002, C002v2, ...)."""
     from app.api.custom_strategies import out
+    from app.strategies.custom import RUNNABLE_KINDS, kind_of
 
     o = out(r)
     d = r.definition
-    return {"strategy_id": r.id, "name": r.name, "version": f"1.0.{r.version}", "status": "READY",
+    runnable = kind_of(d) in RUNNABLE_KINDS  # multi-leg option strategies have no engine yet (spec §10.7)
+    return {"strategy_id": r.id, "name": r.name, "version": f"1.0.{r.version}",
+            "status": "READY" if runnable else "RESEARCH_ONLY", "runnable": runnable,
             "direction": r.direction, "source_pages": "", "cross_index": d.get("cross_index", "OFF"),
-            "allowed_sessions": None, "enabled": r.id in enabled, "emits_signals": r.id in enabled,
+            "allowed_sessions": None, "enabled": r.id in enabled, "emits_signals": runnable and r.id in enabled,
             "required_levels": [], "params": {}, "approved_at": r.created_at.date().isoformat(),
             "signals": stats.get(r.id, _empty_stats()), "backtest": (bt or {}).get("by_strategy", {}).get(r.id),
             "backtest_merged_trades": sum(v.get("trades") or 0 for k, v in (bt or {}).get("by_strategy", {}).items()
