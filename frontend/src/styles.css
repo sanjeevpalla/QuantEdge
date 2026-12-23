@@ -617,3 +617,5 @@ button.toast-x:hover { color: var(--text); background: none; }
 .eq-form { border: 0; padding: 0; margin: 0; min-width: 0; }
 .eq-form:disabled input, .eq-form:disabled select { background: var(--panel-2); color: var(--muted); cursor: not-allowed; }
 @media (max-width: 760px) { .nb-tabs, .nb-kinds { grid-template-columns: 1fr; } }
+.nb-kinds.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 760px) { .nb-kinds.three { grid-template-columns: 1fr; } }

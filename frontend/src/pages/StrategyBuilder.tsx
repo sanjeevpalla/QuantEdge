@@ -7,6 +7,7 @@ import {
 import { useApi } from "../lib/useApi";
 import { useToast } from "../components/Dialogs";
 import { EquityBuilder } from "./EquityBuilder";
+import { FuturesBuilder } from "./FuturesBuilder";
 import { PremiumBuilder } from "./PremiumBuilder";
 
 const istToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
@@ -309,34 +310,40 @@ export function StrategyBuilder() {
   if (!kind) return <p className="muted">Loading…</p>;
   const form = kind === "premium_breakout" ? <PremiumBuilder key={id ?? "new-premium"} /> : <SignalBuilder key={id ?? "new"} />;
   if (id) return form;  // editing keeps its own kind
-  return <NewStrategy equity={params.get("market") === "equity"} kind={kind}>{form}</NewStrategy>;
+  const sub = params.get("market") === "futures" ? "futures" : kind === "premium_breakout" ? "options" : "index";
+  return <NewStrategy equity={params.get("market") === "equity"} sub={sub}>{form}</NewStrategy>;
 }
 
-/** New strategy: an Equity tab (stocks, planned) and an Options tab (both option strategy kinds). */
-function NewStrategy({ equity, kind, children }: { equity: boolean; kind: string; children: React.ReactNode }) {
+const DERIVATIVE_TABS: [string, string, string, string][] = [
+  ["index", "Index", "Rules on the index's 5-minute candles; each signal is traded as an option", "/strategies/new"],
+  ["options", "Options", "Pick contracts by premium at a set time, buy the breakout (e.g. BTST 9:20)", "/strategies/new?kind=premium"],
+  ["futures", "Futures", "Index futures · coming later", "/strategies/new?market=futures"],
+];
+
+/** New strategy: an Equity tab (stocks, planned) and a Derivatives tab with Index, Options and Futures. */
+function NewStrategy({ equity, sub, children }: { equity: boolean; sub: string; children: React.ReactNode }) {
   const nav = useNavigate();
   return (
     <div className="nb">
       <p className="small"><Link to="/strategies">← Strategies</Link></p>
       <div className="nb-tabs" role="tablist" aria-label="Strategy type">
         <button type="button" role="tab" aria-selected={equity} className={equity ? "on" : ""} onClick={() => nav("/strategies/new?market=equity")}>
-          <b>Equity trading strategy</b><span>NSE stocks · coming later</span>
+          <b>Equity Strategy</b><span>NSE stocks · coming later</span>
         </button>
         <button type="button" role="tab" aria-selected={!equity} className={!equity ? "on" : ""} onClick={() => nav("/strategies/new")}>
-          <b>Options trading strategy</b><span>NIFTY, BANKNIFTY and more · paper and backtest</span>
+          <b>Derivatives Strategy</b><span>Index, options and futures · paper and backtest</span>
         </button>
       </div>
       {equity ? <EquityBuilder /> : (
         <>
-          <div className="nb-kinds" role="radiogroup" aria-label="Options strategy kind">
-            <button type="button" role="radio" aria-checked={kind === "signal"} className={kind === "signal" ? "on" : ""} onClick={() => nav("/strategies/new")}>
-              <b>Index chart signal</b><span>Rules on the index's 5-minute candles; each signal is traded as an option</span>
-            </button>
-            <button type="button" role="radio" aria-checked={kind === "premium_breakout"} className={kind === "premium_breakout" ? "on" : ""} onClick={() => nav("/strategies/new?kind=premium")}>
-              <b>Option premium breakout</b><span>Pick contracts by premium at a set time, buy the breakout (e.g. BTST 9:20)</span>
-            </button>
+          <div className="nb-kinds three" role="tablist" aria-label="Derivatives strategy type">
+            {DERIVATIVE_TABS.map(([k, title, text, to]) => (
+              <button type="button" role="tab" key={k} aria-selected={sub === k} className={sub === k ? "on" : ""} onClick={() => nav(to)}>
+                <b>{title}</b><span>{text}</span>
+              </button>
+            ))}
           </div>
-          {children}
+          {sub === "futures" ? <FuturesBuilder /> : children}
         </>
       )}
     </div>
