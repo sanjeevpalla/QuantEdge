@@ -1,6 +1,6 @@
 import { Fragment, useState } from "react";
 import { api } from "../lib/api";
-import type { AlertOut, PaperPositionOut, PaperStatus, PremiumCycleOut } from "../lib/api";
+import type { AlertOut, LegsOverall, PaperPositionOut, PaperStatus, PremiumCycleOut } from "../lib/api";
 import { useApi } from "../lib/useApi";
 import { useConfirm, useToast } from "../components/Dialogs";
 import { Status } from "../components/Status";
@@ -55,13 +55,55 @@ function Detail({ id, onChanged }: { id: string; onChanged: () => void }) {
 
 const STATE_LABEL: Record<string, string> = { WAITING: "waiting", OPEN: "open", DONE: "finished" };
 
-function Cycles({ day }: { day: string }) {
-  const { data, error } = useApi<{ cycles: PremiumCycleOut[] }>(`/paper/cycles?date=${day}`, 5_000);
-  const cycles = data?.cycles ?? [];
-  if (error) return <p className="error">{error}</p>;
-  if (!data || cycles.length === 0) return null;
+function LegsCycles({ cycles }: { cycles: PremiumCycleOut[] }) {
   return (
     <>
+      <h2>Multi-leg strategies</h2>
+      <p className="muted small">Each leg's contract and premium at the entry time, the price that enters it (simple momentum), and where it stands. A BTST or STBT cycle stays listed until it closes.</p>
+      <table className="compact">
+        <thead><tr><th>Day</th><th>Strategy</th><th>Leg</th><th>Expiry</th><th>Contract</th><th>Price then</th><th>Enter at</th><th>State</th><th>Result</th></tr></thead>
+        <tbody>
+          {cycles.flatMap((c) => {
+            const legs = Object.entries(c.sides).filter(([k]) => k.startsWith("L")).sort((a, b) => Number(a[0].slice(1)) - Number(b[0].slice(1)));
+            const ov = (c.sides as unknown as Record<string, LegsOverall>).OVERALL;
+            if (legs.length === 0) {
+              return [<tr key={c.id}><td>{c.trading_date}</td><td>{c.strategy_id}</td><td>—</td><td colSpan={6} className="small">No selection: {c.reasons.map(words).join(", ")}</td></tr>];
+            }
+            const rows = legs.map(([k, v]) => (
+              <tr key={c.id + k}>
+                <td>{c.trading_date}</td><td>{c.strategy_id} <span className="muted small">{c.underlying}</span></td>
+                <td>{k} <span className={`ol-pos ${v.position === "SELL" ? "sell" : "buy"}`}>{v.position === "SELL" ? "sell" : "buy"} {v.lots} × {v.option_type}</span></td>
+                <td>{v.expiry ?? "—"}</td><td className="small">{v.strike ? `${Number(v.strike)} ${v.option_type}` : "—"}</td>
+                <td>{v.premium ?? "—"}</td><td>{v.trigger ? Number(v.trigger).toFixed(2) : v.state === "DONE" ? "—" : "entry time"}</td>
+                <td><Status value={STATE_LABEL[v.state] ?? v.state.toLowerCase()} /> <span className="small muted">
+                  {v.state === "WAITING" ? "waiting" : v.state === "OPEN" ? `${v.position === "SELL" ? "sold" : "bought"} ${v.fill}${v.stop ? ` · stop ${v.stop}` : ""}${v.target ? ` · target ${v.target}` : ""}` : words(v.reason)}</span></td>
+                <td className={tone(v.net_pnl)}>{v.net_pnl ? inr(v.net_pnl) : ""}</td>
+              </tr>
+            ));
+            if (ov?.trigger || ov?.exit) {
+              rows.push(<tr key={c.id + "ov"}><td /><td /><td className="small">All legs</td><td colSpan={6} className="small muted">
+                {ov.trigger ? `combined premium ${ov.premium}, enter all at ${Number(ov.trigger).toFixed(2)}` : ""}
+                {ov.exit ? `${ov.trigger ? " · " : ""}${words(ov.exit)} at ${inr(ov.exit_pnl ?? "0")} combined` : ""}</td></tr>);
+            }
+            return rows;
+          })}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
+function Cycles({ day }: { day: string }) {
+  const { data, error } = useApi<{ cycles: PremiumCycleOut[] }>(`/paper/cycles?date=${day}`, 5_000);
+  const all = data?.cycles ?? [];
+  if (error) return <p className="error">{error}</p>;
+  if (!data || all.length === 0) return null;
+  const legs = all.filter((c) => c.kind === "option_legs");
+  const cycles = all.filter((c) => c.kind !== "option_legs");
+  return (
+    <>
+      {legs.length > 0 && <LegsCycles cycles={legs} />}
+      {cycles.length > 0 && <>
       <h2>Premium breakout</h2>
       <p className="muted small">Contracts frozen at the selection time, the price that triggers a buy, and where each side stands. A cycle held overnight stays listed until it closes.</p>
       <table className="compact">
@@ -84,6 +126,7 @@ function Cycles({ day }: { day: string }) {
           })}
         </tbody>
       </table>
+      </>}
     </>
   );
 }

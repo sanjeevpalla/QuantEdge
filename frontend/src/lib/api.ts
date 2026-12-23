@@ -75,7 +75,6 @@ export interface StrategyInfo {
     max_signals_per_day: number | null; definition: StrategyDefinition | PremiumDefinition | OptionLegsDefinition;
     kind?: StrategyKind; policy?: string | null;
   };
-  /** False for multi-leg option strategies: built and saved, but no engine runs them yet (spec §10.7). */
   runnable?: boolean;
 }
 
@@ -163,6 +162,8 @@ export interface OptionLegsDefinition {
   entry_time: string; exit_time: string;
   legs: OptionLeg[];
   overall_stop_loss: OverallExit | null; overall_target: OverallExit | null; overall_momentum: Momentum | null;
+  /** After a leg's stop loss, legs still waiting to enter are cancelled for the day. */
+  stop_cancels_waiting?: boolean;
 }
 
 export type StrategyKind = "signal" | "premium_breakout" | "option_legs";
@@ -177,9 +178,12 @@ export interface PremiumSide {
   state: "WAITING" | "OPEN" | "DONE"; reason: string | null; candidates?: number; eligible?: number;
   contract_key?: string; symbol?: string; strike?: string; premium?: string; trigger?: string; bid?: string | null;
   ask?: string | null; position_id?: string | null; entered_at?: string; fill?: string; stop?: string; net_pnl?: string;
+  // multi-leg cycles (kind option_legs): one entry per leg, L1, L2, ..., plus OVERALL
+  n?: number; position?: "BUY" | "SELL"; option_type?: "CE" | "PE"; lots?: number; expiry?: string; target?: string | null;
 }
+export interface LegsOverall { spot?: string | null; trades?: number; premium?: string; trigger?: string; exit?: string | null; exit_pnl?: string }
 export interface PremiumCycleOut {
-  id: string; strategy_id: string; strategy_version: number; trading_date: string; underlying: string;
+  id: string; kind?: "premium_breakout" | "option_legs"; strategy_id: string; strategy_version: number; trading_date: string; underlying: string;
   expiry: string | null; status: "ACTIVE" | "DONE" | "NO_TRADE"; sides: Record<string, PremiumSide>;
   reasons: string[]; selected_at: string | null; updated_at: string | null;
 }
@@ -308,8 +312,18 @@ export interface BacktestGroupStats {
   expectancy: string | null; avg_r: string | null; profit_factor: string | null; from?: string; to?: string;
 }
 
+/** A multi-leg strategy's backtest report (spec §10.7). */
+export interface LegsReport {
+  cycles: number; cycles_traded: number; legs_entered: number; not_entered: Record<string, number>;
+  by_leg: Record<string, BacktestGroupStats>; by_exit_reason: Record<string, BacktestGroupStats>;
+  by_year: Record<string, BacktestGroupStats>;
+  cycle_pnl: { cycles: number; net_pnl: string; win_rate_pct: string | null; best: string | null; worst: string | null };
+  held_overnight: number; flags: Record<string, number>; losses_beyond_stop: number;
+}
+
 export interface BacktestMetrics {
   overall?: BacktestGroupStats;
+  option_legs?: Record<string, LegsReport> | { skipped: string };
   costs?: Record<string, string> | null;
   max_drawdown?: string;
   max_consecutive_losses?: number;

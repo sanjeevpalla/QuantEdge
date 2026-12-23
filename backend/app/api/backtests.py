@@ -45,14 +45,6 @@ def create(body: dict, db: Session = Depends(get_db), owner: str = Depends(curre
     except ValidationError as exc:
         errors = exc.errors(include_url=False, include_context=False)
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, errors) from exc
-    from app.strategies.custom import RUNNABLE_KINDS, kind_of
-    from app.strategies.registry import live_versions
-
-    blocked = sorted(v.id for v in live_versions(db) if v.id in req.strategies
-                     and kind_of(v.definition) not in RUNNABLE_KINDS)
-    if blocked:  # spec §10.7: the multi-leg engine is the next stage
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                            f"multi-leg option strategies cannot be backtested yet: {blocked}")
     run = BacktestRun(created_by=owner, status="QUEUED", mode=req.mode, start_date=req.start_date,
                       end_date=req.end_date, params=req.model_dump(mode="json"), versions={}, coverage={},
                       metrics={}, assumptions=[])

@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.backtest import btst
 from app.backtest import data as bd
+from app.backtest import legs as option_legs
 from app.backtest.contracts import window
 from app.backtest.metrics import compute, split_days
 from app.backtest.reference import lot_table_hash
@@ -48,7 +49,7 @@ from app.settings.schema import (
 )
 from app.settings.service import get_active
 from app.strategies.config import load_shared, load_strategy_configs
-from app.strategies.custom import PremiumStrategy, plan_for
+from app.strategies.custom import OptionLegsStrategy, PremiumStrategy, plan_for
 from app.strategies.engine import run_day
 from app.strategies.registry import build_strategies
 from app.strategies.service import build_context
@@ -229,6 +230,9 @@ def _prepare_market(
     return m
 
 
+OPTION_KINDS = (btst.KIND, option_legs.KIND)  # results priced on option premiums, not on a spot signal
+
+
 def execute(db: Session, run: BacktestRun, client: FyersHistoryClient | None, log=print) -> None:
     req = BacktestRequest.model_validate(run.params)
     settings_version, config = get_active(db)
@@ -309,11 +313,24 @@ def execute(db: Session, run: BacktestRun, client: FyersHistoryClient | None, lo
                 days_u = btst.trading_days(db, d.underlying, req.start_date, req.end_date + timedelta(days=10))
                 gaps[d.underlying] = btst.index_gaps(db, d.underlying, days_u)
         traded_days = sorted(set(traded_days) | {r.signal.entry_ts.astimezone(IST).date() for r in results})
+    multi = {sid: strategies[sid].d for sid in req.strategies if isinstance(strategies.get(sid), OptionLegsStrategy)}
+    if multi and not spot_only:  # multi-leg option strategies (spec §10.7)
+        for sid, d in sorted(multi.items()):
+            a = req.account(sid)
+            mine = option_legs.run_strategy(db, client, sid, d, req.start_date, req.end_date, today,
+                                            _with_gap_buffer(p, a), a.max_trades_per_day, Decimal(a.capital_inr),
+                                            cov, sources, log)
+            capital[sid] += sum((r.net or 0 for r in mine if r.outcome == "TRADE"), Decimal(0))
+            results += mine
+        traded_days = sorted(set(traded_days) | {r.signal.entry_ts.astimezone(IST).date() for r in results})
     metrics = compute(results, traded_days, spot_only, split_days(traded_days))
     if premium:
         metrics["premium_breakout"] = (
             {"skipped": "premium-breakout strategies need an options backtest"} if spot_only
             else btst.report(results, gaps))
+    if multi:
+        metrics["option_legs"] = ({"skipped": "multi-leg option strategies need an options backtest"} if spot_only
+                                  else option_legs.report(results))
     metrics["strategy_rejections"] = dict(sorted(strategy_rejections.items(), key=lambda kv: -kv[1]))
     if not spot_only:
         metrics["accounts"] = {sid: {"capital_inr": req.account(sid).capital_inr, "end_capital": str(capital[sid]),
@@ -333,7 +350,8 @@ def execute(db: Session, run: BacktestRun, client: FyersHistoryClient | None, lo
     }
     run.versions = versions(settings_version, strategies)
     run.assumptions = assumptions(req, p, spot_only) + (btst.assumptions(premium) if premium and not spot_only
-                                                         else [])
+                                                         else []) \
+        + (option_legs.assumptions(multi) if multi and not spot_only else [])
     for i, r in enumerate(sorted(results, key=lambda r: (r.signal.entry_ts, r.signal.key))):
         db.add(
             BacktestTrade(
@@ -356,7 +374,7 @@ def execute(db: Session, run: BacktestRun, client: FyersHistoryClient | None, lo
                 r_multiple=r.r_multiple,
                 reasons=r.reasons,
                 payload=r.payload | {"signal": r.signal.key, "expiry": r.expiry.isoformat() if r.expiry else None,
-                                     "overrun": str(r.overrun)} if r.payload.get("kind") == btst.KIND
+                                     "overrun": str(r.overrun)} if r.payload.get("kind") in OPTION_KINDS
                 else r.payload
                 | {
                     "signal": r.signal.key,

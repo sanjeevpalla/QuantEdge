@@ -345,6 +345,9 @@ def monitor(db: Session, fetch: QuoteFetcher | None, now: datetime | None = None
         touched_days.add((pos.trading_date, pos.account))
         st = state_of(pos)
         fresh = {k: q for k, q in quotes.items() if k in {leg.contract_key for leg in st.legs}}
+        if (pos.payload or {}).get("kind") == "option_legs":  # managed by app.paper.legs (its own exits)
+            out["open"] += 1
+            continue
         if (pos.payload or {}).get("kind") == "premium_breakout":
             p = _premium_exit(pos, config, now, live)
             if p is None:

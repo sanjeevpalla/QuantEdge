@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.strategies.config import load_shared
-from app.strategies.custom import OptionLegsStrategy, build, kind_of, parse_definition
+from app.strategies.custom import RUNNABLE_KINDS, OptionLegsStrategy, build, kind_of, parse_definition
 from app.strategies.option_legs import OptionLegs, legs_summary
 
 BTST_920 = {  # the owner's "BTST 9-20" strategy, built from the generic legs
@@ -83,7 +83,12 @@ def test_overnight_exit_may_be_before_the_entry_time():
     assert d.overnight and d.exit_time == time(9, 30)
 
 
-def test_built_as_research_only_until_the_engine_exists():
+def test_built_as_a_runnable_strategy():
     s = build("C010", "BTST legs", 1, BTST_920, load_shared(), date(2026, 12, 23), "owner")
-    assert isinstance(s, OptionLegsStrategy) and s.config.status == "RESEARCH_ONLY" and s.scan([], None) == []
-    assert kind_of(BTST_920) == "option_legs" and kind_of({}) == "signal"
+    assert isinstance(s, OptionLegsStrategy) and s.config.status == "READY" and s.scan([], None) == []
+    assert kind_of(BTST_920) == "option_legs" and kind_of({}) == "signal" and "option_legs" in RUNNABLE_KINDS
+
+
+def test_stop_cancels_waiting_is_summarised():
+    d = parse_definition(BTST_920 | {"stop_cancels_waiting": True})
+    assert legs_summary(d)[-1] == "After a stop loss, legs still waiting to enter are cancelled for the day"

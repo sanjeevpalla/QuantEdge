@@ -562,7 +562,7 @@ def parse_definition(raw: dict) -> Definition | PremiumBreakout | OptionLegs:
     return Definition.model_validate(raw)
 
 
-RUNNABLE_KINDS = ("signal", "premium_breakout")  # option_legs: builder only until its engine is built (§10.7)
+RUNNABLE_KINDS = ("signal", "premium_breakout", "option_legs")
 
 
 def kind_of(raw: dict | None) -> str:
@@ -570,8 +570,8 @@ def kind_of(raw: dict | None) -> str:
 
 
 class OptionLegsStrategy(Strategy):
-    """A multi-leg option strategy in the registry. It emits no index signals and has no engine yet: research
-    only, so it can be listed but neither switched on nor backtested."""
+    """A multi-leg option strategy in the registry (spec §10.7). It emits no index signals: its decisions are made
+    on option premiums (paper trading: app.paper.legs; backtest: app.backtest.legs)."""
 
     def __init__(self, config: StrategyConfig, shared: SharedParams, definition: OptionLegs):
         self.strategy_id = config.strategy_id
@@ -601,7 +601,7 @@ def build(sid: str, name: str, version: int, definition: dict, shared: SharedPar
     if isinstance(d, PremiumBreakout | OptionLegs):
         cfg = StrategyConfig(
             strategy_id=sid, name=name, version=f"1.0.{version}", enabled=False,
-            status="READY" if isinstance(d, PremiumBreakout) else "RESEARCH_ONLY",
+            status="READY",
             source_pages="-", direction=d.direction, required_levels=[], cross_index="CUSTOM",
             allowed_sessions=None, params={}, provenance={}, approval=Approval(approved_by=owner,
                                                                                approved_at=approved_at))

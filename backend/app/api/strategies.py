@@ -57,7 +57,7 @@ def _custom_entry(r, enabled: set[str], stats: dict, bt: dict | None) -> dict:
 
     o = out(r)
     d = r.definition
-    runnable = kind_of(d) in RUNNABLE_KINDS  # multi-leg option strategies have no engine yet (spec §10.7)
+    runnable = kind_of(d) in RUNNABLE_KINDS
     return {"strategy_id": r.id, "name": r.name, "version": f"1.0.{r.version}",
             "status": "READY" if runnable else "RESEARCH_ONLY", "runnable": runnable,
             "direction": r.direction, "source_pages": "", "cross_index": d.get("cross_index", "OFF"),

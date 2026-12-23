@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { accountsOf, api, ApiError, DEFAULT_ACCOUNT } from "../lib/api";
 import type {
-  BacktestDetail, BacktestGroupStats, BacktestSummary, BacktestTradeOut, SettingsOut, StrategyAccount, StrategyCatalogue,
+  BacktestDetail, BacktestGroupStats, BacktestMetrics, BacktestSummary, LegsReport, BacktestTradeOut, SettingsOut, StrategyAccount, StrategyCatalogue,
 } from "../lib/api";
 import { AccountFields, accountProblem } from "../components/AccountDialog";
 import { useApi } from "../lib/useApi";
@@ -182,6 +182,35 @@ function StatsRow({ name, s, units }: { name: string; s: BacktestGroupStats; uni
 
 const STATS_HEAD = <tr><th></th><th>Trades</th><th>Net</th><th>Win rate</th><th>Expectancy</th><th>Avg R</th><th>Profit factor</th></tr>;
 
+const words = (s: string) => s.replaceAll("_", " ").toLowerCase();
+
+/** Multi-leg strategies (spec §10.7): each strategy's cycles, legs and why legs were not entered. */
+function LegsSection({ report, units }: { report: NonNullable<BacktestMetrics["option_legs"]>; units: string }) {
+  if ("skipped" in report) return <p className="muted small">Multi-leg strategies: {String(report.skipped)}.</p>;
+  return (
+    <>
+      {Object.entries(report as Record<string, LegsReport>).map(([sid, r]) => (
+        <div key={sid} className="card wide" style={{ marginBottom: "1rem" }}>
+          <h2>{sid} <span className="muted small">multi-leg · {r.cycles} days, {r.cycles_traded} traded, {r.legs_entered} legs entered{r.held_overnight ? `, ${r.held_overnight} held overnight` : ""}</span></h2>
+          <p className="small">Whole days (all legs together): net {money(r.cycle_pnl.net_pnl, units)} · win rate {r.cycle_pnl.win_rate_pct ?? "—"}% ·
+            best {money(r.cycle_pnl.best, units)} · worst {money(r.cycle_pnl.worst, units)}</p>
+          <table className="compact"><thead>{STATS_HEAD}</thead><tbody>
+            {Object.entries(r.by_leg).map(([k, s]) => <StatsRow key={k} name={k} s={s} units={units} />)}
+            {Object.entries(r.by_exit_reason).map(([k, s]) => <StatsRow key={"x" + k} name={`exit: ${words(k)}`} s={s} units={units} />)}
+          </tbody></table>
+          {Object.keys(r.not_entered).length > 0 && (
+            <p className="small"><strong>Legs not entered:</strong> {Object.entries(r.not_entered).map(([k, v]) => `${words(k)} ${v}`).join(" · ")}</p>
+          )}
+          {Object.keys(r.flags).length > 0 && (
+            <p className="small muted">Fill flags: {Object.entries(r.flags).map(([k, v]) => `${words(k)} ${v}`).join(" · ")}
+              {r.losses_beyond_stop ? ` · losses beyond the stop ${r.losses_beyond_stop}` : ""}</p>
+          )}
+        </div>
+      ))}
+    </>
+  );
+}
+
 function RunDetail({ id }: { id: string }) {
   const { data, error } = useApi<BacktestDetail>(`/backtests/${id}`, 5000);
   const [outcome, setOutcome] = useState("TRADE");
@@ -247,6 +276,8 @@ function RunDetail({ id }: { id: string }) {
       <table className="compact"><thead>{STATS_HEAD}</thead><tbody>
         {Object.entries(by[group] ?? {}).map(([k, s]) => <StatsRow key={k} name={k} s={s} units={units} />)}
       </tbody></table>
+
+      {m.option_legs && <LegsSection report={m.option_legs} units={units} />}
 
       {m.rejections_by_reason && Object.keys(m.rejections_by_reason).length > 0 && (
         <p className="small"><strong>Rejections by reason:</strong>{" "}

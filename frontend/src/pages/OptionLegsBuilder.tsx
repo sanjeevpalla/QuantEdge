@@ -27,7 +27,7 @@ const leg = (patch: Partial<OptionLeg> = {}): OptionLeg => ({
 
 const BLANK: OptionLegsDefinition = {
   kind: "option_legs", underlying: "NIFTY", strategy_type: "INTRADAY", entry_time: "09:20", exit_time: "15:15",
-  legs: [leg()], overall_stop_loss: null, overall_target: null, overall_momentum: null,
+  legs: [leg()], overall_stop_loss: null, overall_target: null, overall_momentum: null, stop_cancels_waiting: false,
 };
 
 type Template = { key: string; title: string; text: string; name: string; description: string; def: OptionLegsDefinition };
@@ -42,6 +42,7 @@ const TEMPLATES: Template[] = [
         option_type: ot, strike: { mode: "PREMIUM_RANGE", premium_low: "50", premium_high: "75" },
         stop_loss: { unit: "PCT", value: "50" }, momentum: { move: "PCT_UP", value: "50" },
       })),
+      stop_cancels_waiting: true,
     },
   },
   {
@@ -137,6 +138,7 @@ function sentences(d: OptionLegsDefinition): string[] {
   if (d.overall_momentum) out.push(`Enter all legs when their combined premium ${momentumText(d.overall_momentum)}`);
   if (d.overall_stop_loss) out.push(`Overall stop loss: exit every leg at ${overallText(d.overall_stop_loss, "loss")}`);
   if (d.overall_target) out.push(`Overall target: exit every leg at ${overallText(d.overall_target, "profit")}`);
+  if (d.stop_cancels_waiting) out.push("After a stop loss, legs still waiting to enter are cancelled for the day");
   return out;
 }
 
@@ -334,8 +336,8 @@ export function OptionLegsBuilder() {
           <h1>{editing ? `Edit ${name || "strategy"}` : "New option strategy"}</h1>
           {editing && version > 0 && <div className="sg-version">Version {version} · saving makes a new version and keeps this one</div>}
           <p className="muted small">
-            Buy or sell any mix of calls and puts, one leg at a time. Every setting below is this strategy's own.
-            Saved strategies are kept for the multi-leg engine: until it is built they cannot be paper traded or backtested.
+            Buy or sell any mix of calls and puts, one leg at a time. Every setting below is this strategy's own. Switch it
+            on in Strategies to paper trade it in its own account, or pick it in Backtests.
           </p>
         </div>
         <div className="sb-actions">
@@ -412,6 +414,9 @@ export function OptionLegsBuilder() {
                 <OverallField label="Overall target" amountText="Max profit (₹)" value={d.overall_target} onChange={(overall_target) => set({ overall_target })} />
                 <MomentumField label="Overall momentum" value={d.overall_momentum} onChange={(overall_momentum) => set({ overall_momentum })}
                                disabled={legMomentum} note="Off while a leg has Simple momentum on" />
+                <label className="check"><input type="checkbox" checked={Boolean(d.stop_cancels_waiting)}
+                  onChange={(e) => set({ stop_cancels_waiting: e.target.checked })} />
+                  After a stop loss, cancel legs still waiting to enter (e.g. BTST 9:20: one stop a day ends the other side)</label>
               </div>
               <p className="muted small">Overall momentum enters every leg together when their combined premium moves by the set amount. Capital and the daily trade limit belong to the strategy's own paper account.</p>
             </section>
@@ -419,7 +424,7 @@ export function OptionLegsBuilder() {
           <section className="card sb-preview">
             <h2>How it trades</h2>
             <ol className="sg-list">{sentences(d).map((x, i) => <li key={i}>{x}</li>)}</ol>
-            <p className="muted small">Paper only: nothing is sent to a broker. Selling legs are allowed; the margin they need is modelled when the multi-leg engine is built.</p>
+            <p className="muted small">Paper only: nothing is sent to a broker. A sold leg ties up margin: the strike width when a bought leg further out hedges it, otherwise 15% of the index value (an approximation).</p>
           </section>
         </div>
       )}

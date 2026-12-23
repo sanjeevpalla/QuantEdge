@@ -345,6 +345,8 @@ def run(db: Session, fetch_chain: ChainFetcher | None, fetch_quotes: QuoteFetche
                     {"cycle_id": str(cyc.id)})
     for cyc in db.scalars(select(PremiumCycle).where(PremiumCycle.status == "ACTIVE")
                           .order_by(PremiumCycle.trading_date)).all():
+        if (cyc.definition or {}).get("kind") == "option_legs":  # app.paper.legs
+            continue
         out["cycles"][f"{cyc.strategy_id}@{cyc.trading_date}"] = manage_cycle(db, cyc, fetch_quotes, now, live,
                                                                               active, config)
     db.flush()
@@ -365,7 +367,8 @@ def selection_message(cyc: PremiumCycle) -> str:
 
 
 def cycle_dict(c: PremiumCycle) -> dict:
-    return {"id": str(c.id), "strategy_id": c.strategy_id, "strategy_version": c.strategy_version,
+    return {"id": str(c.id), "kind": (c.definition or {}).get("kind") or KIND,
+            "strategy_id": c.strategy_id, "strategy_version": c.strategy_version,
             "trading_date": c.trading_date.isoformat(), "underlying": c.underlying,
             "expiry": c.expiry.isoformat() if c.expiry else None, "status": c.status, "sides": c.sides,
             "reasons": c.reasons, "selected_at": c.selected_at.isoformat() if c.selected_at else None,

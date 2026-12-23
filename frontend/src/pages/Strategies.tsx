@@ -230,7 +230,7 @@ function DetailShell({ s, fam, meta, tab, setTab, onToggle, busy, actions, accou
         <div className="sg-chips"><SideBadge d={s.direction} />{s.enabled ? <span className="sg-state on">● Active</span> : <span className="sg-state">○ Off</span>}</div>
         <div className="sg-onrow">
           <Toggle on={s.enabled} busy={busy} label={`Enable ${s.name}`} onChange={onToggle} locked={lockedText(s)} />
-          <span>{s.runnable === false ? "Builder only: the multi-leg engine is not built yet" : s.emits_signals ? "Enabled: emits paper signals" : "Disabled: replay and research only"}</span>
+          <span>{s.runnable === false ? "Cannot be paper traded" : legsOf(s) || premiumOf(s) ? (s.enabled ? "Enabled: paper trades its own legs" : "Disabled: backtest only") : s.emits_signals ? "Enabled: emits paper signals" : "Disabled: replay and research only"}</span>
           {actions}
         </div>
         {account}
@@ -246,7 +246,7 @@ function DetailShell({ s, fam, meta, tab, setTab, onToggle, busy, actions, accou
 }
 
 const lockedText = (s: StrategyInfo) =>
-  s.runnable === false && !s.enabled ? "Multi-leg option strategies cannot be paper traded or backtested until their engine is built" : undefined;
+  s.runnable === false && !s.enabled ? "This strategy kind cannot be paper traded" : undefined;
 
 const legsOf = (s: StrategyInfo): OptionLegsDefinition | null =>
   s.custom?.kind === "option_legs" ? (s.custom.definition as OptionLegsDefinition) : null;
@@ -315,7 +315,6 @@ function CustomDetail({ s, cat, onToggle, busy, onDelete, tab, setTab, account }
             <Metric label="Legs" value={ld.legs.length} />
             <Metric label="Time" value={`${ld.entry_time.slice(0, 5)}–${ld.exit_time.slice(0, 5)}`} />
           </div>
-          <p className="muted small">Builder only: saved and versioned, but not paper traded or backtested until the multi-leg engine is built.</p>
         </>
       )}
       {ld && tab === "rules" && (
@@ -610,7 +609,7 @@ export function Strategies() {
                             <span className="sb-rules-h">{ld ? `${ld.legs.length} leg${ld.legs.length > 1 ? "s" : ""} · ${ld.underlying}` : pd ? "Premium breakout" : `${s.direction === "LONG" ? "Buy" : "Sell"} when`}</span>
                             <ul>{cu.summary.slice(0, 3).map((x, i) => <li key={i}>{x}</li>)}</ul>
                             {cu.summary.length > 3 && <span className="muted small">+{cu.summary.length - 3} more</span>}
-                            <span className="sb-rules-stop">{ld ? "Builder only · not paper traded yet" : pd ? `Size: ${pd.policy.sizing === "FIXED_LOTS" ? `${pd.policy.lots} lot${pd.policy.lots > 1 ? "s" : ""}` : `₹${pd.policy.risk_budget_inr?.toLocaleString("en-IN")} risk`}${accounts[s.strategy_id] ? ` · ${accounts[s.strategy_id].max_trades_per_day} trades/day` : ""}` : `Trade: ${cu.option_trade}`}</span>
+                            <span className="sb-rules-stop">{ld ? `${ld.legs.some((l) => l.position === "SELL") ? "Sells options · " : ""}${accounts[s.strategy_id] ? `${accounts[s.strategy_id].max_trades_per_day} trades/day` : "own paper account"}` : pd ? `Size: ${pd.policy.sizing === "FIXED_LOTS" ? `${pd.policy.lots} lot${pd.policy.lots > 1 ? "s" : ""}` : `₹${pd.policy.risk_budget_inr?.toLocaleString("en-IN")} risk`}${accounts[s.strategy_id] ? ` · ${accounts[s.strategy_id].max_trades_per_day} trades/day` : ""}` : `Trade: ${cu.option_trade}`}</span>
                           </div>
                         ) : <div className="sg-sketch-wrap"><PatternSketch s={g.sketch} title={s.name} /></div>}
                         <p className="sg-idea">{cu ? cu.description || "Your own strategy." : g.idea}</p>

@@ -177,6 +177,7 @@ def paper_monitor() -> dict:
 
     from app.db.models import PaperPosition
     from app.options.service import current_health, fyers_fetcher
+    from app.paper.legs import run as run_legs
     from app.paper.premium import run as run_premium
     from app.paper.service import fyers_quote_fetcher, monitor, paper_active
     from app.settings.service import get_active
@@ -196,8 +197,10 @@ def paper_monitor() -> dict:
             _, config = get_active(db)
             premium = run_premium(db, fyers_fetcher(db), fyers_quote_fetcher(db), now, config,
                                   live=health.market_open and health.feed_ok, active=paper_active(config))
+            legs = run_legs(db, fyers_fetcher(db), fyers_quote_fetcher(db), now, config,
+                            live=health.market_open and health.feed_ok, active=paper_active(config))
             out = monitor(db, fyers_quote_fetcher(db), now, feed_ok=health.feed_ok, market_open=health.market_open)
-            return out | {"premium": premium}
+            return out | {"premium": premium, "option_legs": legs}
     finally:
         redis.delete("paper:monitor:lock")
 

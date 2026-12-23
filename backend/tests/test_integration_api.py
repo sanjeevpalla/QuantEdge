@@ -176,8 +176,8 @@ def test_strategy_builder_crud_enable_and_archive(client):
     assert client.get(f"/api/v1/custom-strategies/{sid}").status_code == 404
 
 
-def test_multi_leg_option_strategy_is_saved_but_not_run(client):
-    """Spec §10.7: a multi-leg strategy is built, versioned and listed; no engine runs it yet."""
+def test_multi_leg_option_strategy_crud_and_enable(client):
+    """Spec §10.7: a multi-leg strategy is built, versioned, listed and can be switched on and backtested."""
     h = {"X-CSRF-Token": _login(client)}
     definition = {"kind": "option_legs", "underlying": "BANKNIFTY", "strategy_type": "STBT",
                   "entry_time": "15:10", "exit_time": "09:30",
@@ -191,13 +191,15 @@ def test_multi_leg_option_strategy_is_saved_but_not_run(client):
     assert r.json()["definition"]["entry_time"] == "15:10:00"
 
     mine = next(s for s in client.get("/api/v1/strategies").json()["strategies"] if s["strategy_id"] == sid)
-    assert mine["runnable"] is False and mine["status"] == "RESEARCH_ONLY" and mine["emits_signals"] is False
+    assert mine["runnable"] is True and mine["status"] == "READY" and mine["emits_signals"] is False
 
     on = client.put("/api/v1/settings/strategies", json={"values": {"enabled": [sid]}, "confirm": True}, headers=h)
-    assert on.status_code == 422 and "cannot be paper traded" in on.text
-    bt = client.post("/api/v1/backtests", json={"start_date": "2026-12-14", "end_date": "2026-12-18",
+    assert on.status_code == 200, on.text
+    off = client.put("/api/v1/settings/strategies", json={"values": {"enabled": []}, "confirm": True}, headers=h)
+    assert off.status_code == 200
+    bt = client.post("/api/v1/backtests", json={"start_date": "2026-12-14", "end_date": "2026-12-12",
                                                 "strategies": [sid]}, headers=h)
-    assert bt.status_code == 422
+    assert bt.status_code == 422 and "unknown strategies" not in bt.text  # id accepted; only the dates are wrong
     pv = client.post("/api/v1/custom-strategies/preview", json={"definition": definition, "underlying": "NIFTY",
                                                                 "date": "2026-12-18"}, headers=h)
     assert pv.status_code == 422 and "not previewed" in pv.text
@@ -708,6 +710,135 @@ def test_premium_breakout_paper_cycle(client):
     assert r.status_code == 200 and r.json()["cycles"][0]["sides"]["CE"]["state"] == "DONE"
     r = client.get("/api/v1/paper/positions")
     assert any(p["cycle_id"] and p["signal_id"] is None for p in r.json()["positions"])
+
+
+def test_option_legs_paper_cycle(client):
+    """Spec §10.7: legs selected at the entry time from the live chain (strike types), entered together at the
+    bid/ask, a hedged sold leg's margin, the overall target closing every leg, the paper monitor leaving them alone,
+    and an intraday time exit."""
+    from datetime import UTC, date, datetime, timedelta
+    from decimal import Decimal
+
+    from sqlalchemy import select
+
+    from app.db.models import (
+        CustomStrategy,
+        CustomStrategyVersion,
+        DailyRiskState,
+        Instrument,
+        InstrumentVersion,
+        PaperPosition,
+        PremiumCycle,
+    )
+    from app.db.session import session_scope
+    from app.paper.legs import run
+    from app.paper.service import monitor
+    from app.settings.service import get_active, update_section
+
+    day, expiry = date(2027, 1, 4), date(2027, 1, 5)
+    at = lambda d, h, m, s=0: datetime(d.year, d.month, d.day, h, m, s, tzinfo=UTC) - timedelta(hours=5, minutes=30)  # noqa: E731
+    base = {(26000, "CE"): 120, (26100, "CE"): 80, (26200, "CE"): 50, (26000, "PE"): 110, (25900, "PE"): 75,
+            (25800, "PE"): 45}
+    sym = lambda k, ot: f"NSE:NIFTY2715{k}{ot}"  # noqa: E731
+    chain = {"s": "ok", "data": {"optionsChain": [{"strike_price": -1, "option_type": "", "ltp": 26020}, *[
+        {"strike_price": k, "option_type": ot, "symbol": sym(k, ot), "bid": p - 0.5, "ask": p + 0.5, "ltp": p,
+         "oi": 1000, "volume": 1000} for (k, ot), p in base.items()]]}}
+
+    def quotes(**moves):
+        def f(symbols):
+            px = {sym(k, ot): moves.get(f"{ot}{k}", p) for (k, ot), p in base.items()}
+            return {"s": "ok", "d": [{"n": s, "s": "ok", "v": {"lp": px[s], "bid": px[s] - 0.5, "ask": px[s] + 0.5}}
+                                     for s in symbols if s in px]}
+        return f
+
+    fly = {"kind": "option_legs", "entry_time": "09:20", "exit_time": "15:15",
+           "legs": [{"position": "SELL", "option_type": "CE", "stop_loss": {"unit": "PCT", "value": 30}},
+                    {"position": "SELL", "option_type": "PE"},
+                    {"position": "BUY", "option_type": "CE", "strike": {"mode": "STRIKE_TYPE", "strike_type": "OTM2"}}],
+           "overall_target": {"mode": "MAX_AMOUNT", "value": 1000}}
+    one = {"kind": "option_legs", "entry_time": "09:20", "exit_time": "15:00",
+           "legs": [{"strike": {"mode": "STRIKE_TYPE", "strike_type": "OTM1"}}]}
+    with session_scope() as db:
+        for (k, ot) in base:
+            inst = Instrument(contract_key=f"NSE:NIFTY:OPT:{expiry}:{k}:{ot}", exchange="NSE", underlying="NIFTY",
+                              instrument_type="OPT", expiry=expiry, strike=Decimal(k), option_type=ot)
+            db.add(inst)
+            db.flush()
+            db.add(InstrumentVersion(instrument_id=inst.id, provider="FYERS", provider_symbol=sym(k, ot), lot_size=65,
+                                     tick_size=Decimal("0.05"), valid_from=day))
+        for sid, d in (("C901", fly), ("C902", one)):
+            db.add(CustomStrategy(id=sid, name=f"legs {sid}", description="", direction="BOTH", version=1,
+                                  definition=d, archived=False, created_by="test"))
+            db.flush()
+            db.add(CustomStrategyVersion(strategy_id=sid, version=1, name=f"legs {sid}", description="",
+                                         direction="BOTH", definition=d, archived=False, created_by="test"))
+        db.flush()
+        update_section(db, "strategies", {"enabled": ["C901", "C902"],
+                                          "accounts": {"C901": {"capital_inr": 1_000_000}}}, "test")
+        _, config = get_active(db)
+
+        assert run(db, lambda u, e, n: chain, quotes(), at(day, 9, 19), config, live=True, active=True)[
+            "selected"] == []
+        run(db, lambda u, e, n: chain, quotes(), at(day, 9, 20, 3), config, live=True, active=True)
+        cyc = db.scalar(select(PremiumCycle).where(PremiumCycle.strategy_id == "C901"))
+        assert cyc.status == "ACTIVE" and cyc.definition["kind"] == "option_legs"
+        assert [Decimal(cyc.sides[k]["strike"]) for k in ("L1", "L2", "L3")] == [26000, 26000, 26200]
+        assert all(cyc.sides[k]["state"] == "OPEN" for k in ("L1", "L2", "L3"))
+        legs = {p.payload["leg"]: p for p in db.scalars(select(PaperPosition).where(PaperPosition.cycle_id == cyc.id))}
+        assert legs["L1"].legs[0]["entry"] == "119.45" and legs["L1"].structure == "SHORT_CE"  # bid - 1 tick
+        assert legs["L3"].legs[0]["entry"] == "50.55"  # ask + 1 tick
+        assert Decimal(legs["L1"].stop_premium) == Decimal("155.30")  # 119.45 x 1.3, rounded up to the tick
+        assert Decimal(legs["L1"].capital) == 200 * 65  # hedged by the bought 26200 call
+        assert Decimal(legs["L2"].capital) == Decimal(26020) * 65 * Decimal("0.15")  # unhedged
+        row = db.get(DailyRiskState, (day, "C901"))
+        assert row.opened_trades == 1  # three legs entered together: one trade
+
+        assert monitor(db, quotes(), at(day, 10, 0), feed_ok=True, market_open=True)["closed"] == []
+        run(db, None, quotes(), at(day, 10, 0), config, live=True, active=True)
+        assert all(p.status == "OPEN" for p in legs.values()) and legs["L1"].unrealized_pnl < 0
+
+        # 11:00: the sold premiums fall; combined profit (bid/ask) 1,745.25 >= 1,000 -> every leg out
+        run(db, None, quotes(CE26000=100, PE26000=95, CE26200=45), at(day, 11, 0), config, live=True, active=True)
+        assert {k: p.exit_reason for k, p in legs.items()} == {k: "OVERALL_TARGET" for k in ("L1", "L2", "L3")}
+        assert legs["L1"].legs[0]["exit"] == "100.55" and cyc.status == "DONE"
+        assert cyc.sides["OVERALL"]["exit"] == "OVERALL_TARGET"
+        assert sum(Decimal(p.gross_pnl) for p in legs.values()) == Decimal("1735.50")  # (18.90 + 13.90 - 6.10) x 65
+
+        solo = db.scalar(select(PremiumCycle).where(PremiumCycle.strategy_id == "C902"))
+        pos = db.scalar(select(PaperPosition).where(PaperPosition.cycle_id == solo.id))
+        assert Decimal(pos.legs[0]["strike"]) == 26100 and pos.status == "OPEN"
+        run(db, None, quotes(), at(day, 15, 0, 2), config, live=True, active=True)
+        assert pos.exit_reason == "TIME_EXIT" and pos.legs[0]["exit"] == "79.45" and solo.status == "DONE"
+        update_section(db, "strategies", {"enabled": []}, "test")
+
+    _login(client)
+    r = client.get("/api/v1/paper/cycles", params={"date": "2027-01-04"})
+    assert {c["strategy_id"]: c["kind"] for c in r.json()["cycles"]} == {"C901": "option_legs", "C902": "option_legs"}
+
+
+def test_option_legs_backtest_runs_and_reports(client, monkeypatch):
+    """Spec §10.7: an options backtest replays a multi-leg strategy; a contract-day with no stored candles is
+    recorded as NO_OPTION_DATA (nothing fetched here: no FYERS session), never filled in."""
+    from app.worker import tasks
+
+    monkeypatch.setattr(tasks.run_backtest, "delay", lambda rid: tasks.run_backtest.run(rid))
+    h = {"X-CSRF-Token": _login(client)}
+    r = client.post("/api/v1/custom-strategies", json={"name": "Legs backtest", "definition": {
+        "kind": "option_legs", "legs": [{"position": "SELL"}, {"position": "SELL", "option_type": "PE"}],
+        "overall_stop_loss": {"mode": "MAX_AMOUNT", "value": 2000}}}, headers=h)
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
+    r = client.post("/api/v1/backtests", json={"start_date": "2026-12-14", "end_date": "2026-12-18",
+                                                "underlyings": ["NIFTY"], "strategies": [sid],
+                                                "accounts": {sid: {"capital_inr": 2_000_000}}}, headers=h)
+    assert r.status_code == 202, r.text
+    detail = client.get(f"/api/v1/backtests/{r.json()['id']}").json()
+    assert detail["status"] == "DONE", detail.get("error")
+    rep = detail["metrics"]["option_legs"][sid]
+    assert rep["cycles"] == 5 and rep["legs_entered"] == 0 and rep["not_entered"]
+    assert any("Multi-leg option strategies" in a for a in detail["assumptions"])
+    assert detail["metrics"]["accounts"][sid]["capital_inr"] == 2_000_000
+    assert client.delete(f"/api/v1/custom-strategies/{sid}", headers=h).status_code == 200
 
 
 def test_lockout_after_repeated_failures(client):

@@ -6,9 +6,8 @@ premium, with its own optional target, stop loss and simple momentum. Strategy s
 an overall target and an overall momentum on the legs combined. Every strategy carries its own settings (owner
 decision 2026-12-23): sell legs may be unhedged.
 
-This module is the definition, its validation and its plain-language summary. It is written so that an execution
-engine can run any definition without guessing: every rule below names the price it uses. Paper trading and
-backtests of this kind are the next stage; until then a saved strategy cannot be switched on or backtested.
+This module is the definition, its validation and its plain-language summary. The rules both engines share are in
+`app.options.legs`; paper trading runs in `app.paper.legs`, the backtest in `app.backtest.legs`.
 """
 
 from __future__ import annotations
@@ -185,6 +184,9 @@ class OptionLegs(_Strict):
     overall_stop_loss: OverallExit | None = None
     overall_target: OverallExit | None = None
     overall_momentum: Momentum | None = None
+    # After a leg's stop loss, legs still waiting for their momentum are cancelled for the day (BTST 9:20: one
+    # stop a day cancels the other side).
+    stop_cancels_waiting: bool = False
 
     @model_validator(mode="after")
     def _check(self) -> OptionLegs:
@@ -223,6 +225,8 @@ def legs_summary(d: OptionLegs) -> list[str]:
         out.append(f"Overall stop loss: exit every leg at a combined loss of {d.overall_stop_loss.text()}")
     if d.overall_target:
         out.append(f"Overall target: exit every leg at a combined profit of {d.overall_target.text()}")
+    if d.stop_cancels_waiting:
+        out.append("After a stop loss, legs still waiting to enter are cancelled for the day")
     return out
 
 
