@@ -14,6 +14,7 @@ import { Strategies } from "./pages/Strategies";
 import { StrategyBuilder } from "./pages/StrategyBuilder";
 import { Backtests } from "./pages/Backtests";
 import { Paper } from "./pages/Paper";
+import "@fontsource-variable/inter";
 import "./styles.css";
 
 function App() {
